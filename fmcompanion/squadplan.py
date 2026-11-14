@@ -1,8 +1,9 @@
 """Sell candidates and contracts to renew, built on the depth chart and the talents list.
 
 A player is worth keeping when he is in the depth chart (starter or backup of any of the three teams), or when
-his best rating to come (now, his peak, or a slot he could still learn) would beat the weakest player the depth
-chart holds at one of his positions. Everyone else adds nothing: a sell candidate.
+his best rating to come (now, his peak, or a slot he could still learn) beats the weakest player the depth chart
+holds at one of his positions, that player counted at the mean of today and his own peak (U18: his peak).
+Everyone else adds nothing: a sell candidate.
 """
 from __future__ import annotations
 
@@ -16,17 +17,26 @@ OLD_AGE = 31               # from here a depth-chart place is expected to fade (
 FULL_POINTS = 125          # match points a month for full development (harness)
 
 
+FUTURE_MARGIN = 0.0        # rating points a player's best must clear the weakest place-holder by to be kept
+
+
 def _weakest(chart: dict) -> dict[tuple[str, str], tuple[float, str]]:
-    """(team key, position) -> (lowest rating held there, who) over starters and backups."""
+    """(team key, position) -> (lowest rating held there, who) over starters and backups. A place-holder counts
+    with the mean of today and his own peak (he grows too; the user chose this middle setting, 2026-11-14:
+    ~240 of ~600 contracted players become sell candidates); the U18 team with its peak."""
     out: dict = {}
     for t in chart["teams"]:
-        use_peak = t["key"] == "u18"
         for sl in t["slots"]:
             for r in ROLES:
                 c = sl.get(r)
                 if not c:
                     continue
-                v = c.get("peak") if use_peak else c.get("now")
+                now, pk = c.get("now"), c.get("peak")
+                if t["key"] == "u18":
+                    v = pk if pk is not None else now
+                else:
+                    vals = [x for x in (now, pk) if x is not None]
+                    v = sum(vals) / len(vals) if vals else None
                 if v is None:
                     continue
                 k = (t["key"], sl["position"])
@@ -56,7 +66,7 @@ def _future(p, talent: Optional[dict], now: float, weakest: dict, labels: Option
     for pos in dict.fromkeys(positions):
         for tk in teams:
             w = weakest.get((tk, pos))
-            if w and best > w[0]:
+            if w and best > w[0] + FUTURE_MARGIN:
                 label = (labels or {}).get(tk, tk)
                 return f"{label} {pos}: {best:.1f} would beat {w[1]} ({w[0]:.1f})"
     return None
@@ -83,7 +93,8 @@ def plan(state, talents: list[dict]) -> dict:
                 "depth": places, "youth_contract": p.first_pro_age is None, "injured": p.injured}
         future = None if places else _future(p, t, now, weakest, labels)
         if not places and not future:
-            base["reason"] = "not in the depth chart, and neither now nor at his peak better than the weakest player there"
+            base["reason"] = ("not in the depth chart, and even at his peak not better than the weakest player there "
+                              "(counted between today and his own peak)")
             base["listed"] = p.transfer_listed
             sell.append(base)
         elif places and (p.age or 0) >= OLD_AGE and all(" start" not in x for x in places):
@@ -161,8 +172,8 @@ def shortlist_plan(state, targets) -> dict:
                             "rating": r.get("meta"), "mode": q.get("mode")})
         return out
 
-    # U19: everyone whose peak clears your alert threshold for his position (Settings → Alerts; the Austrian
-    # thresholds for Austrians), the same test as the alerts: the index's "hit"
+    # U19: everyone whose peak clears your general alert threshold for his position (Settings → Alerts), the
+    # same test as the alerts (the index's "hit")
     alerts = state.cfg.get("alerts") or {}
     max_age = int(alerts.get("max_age") or 19)
     u19 = []
@@ -170,7 +181,9 @@ def shortlist_plan(state, targets) -> dict:
         if p.own or p.age is None or p.age > max_age:
             continue
         hit = state.ix(p).get("hit")
-        if hit:
+        gen = (alerts.get("thresholds") or {}).get(hit[0]) if hit else None
+        if hit and gen is not None and hit[1] >= float(gen):     # buying list: the general threshold only (the
+            # nation's own thresholds are for scouting your national team, not for transfers)
             u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": hit[0],
                         "peak": hit[1], "threshold": hit[2], "upgrade": round(hit[1] - hit[2], 1), "value": p.value})
     # the bar per slot: the first team's first backup in the depth chart (today / at his peak); DM DM: the lower one

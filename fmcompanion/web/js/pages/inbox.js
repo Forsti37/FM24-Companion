@@ -43,7 +43,7 @@ export function Inbox({ query }) {
   </div>`;
   if (tab === "alerts") {
     const cols = [...base, { k: "date", t: "Found", f: (a) => date(a.date) },
-      { k: "threshold", t: "Threshold", num: true, f: (a) => html`${a.threshold}${a.austrian ? html`<span class="tag">AUT</span>` : null}` },
+      { k: "threshold", t: "Threshold", num: true, f: (a) => html`${a.threshold}${a.national || a.austrian ? html`<span class="tag">nation</span>` : null}` },
       { k: "seen", t: "", nosort: true, f: (a) => a.seen ? html`<span class="mute small">seen</span>`
         : html`<button class="btn sm" onClick=${(e) => { e.stopPropagation(); seen({ kind: "alerts", uids: [a.uid] }); }}>✓ seen</button>` }];
     return html`${filters}

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1
+
+- Alerts: the nation with its own thresholds is a setting (e.g. the national team you coach), off by default; its
+  thresholds only raise alerts and don't fill the youth buying list.
+- Sell candidates compare against the weakest place-holder between today and his own peak (far fewer hopeless
+  players kept); upgrades only list players who'd be a first-team starter or first backup.
+- Position training: role and duty are written, a position only between two natural positions.
+- Saved lineups: FM's slot order of your tactic is a setting.
+
 ## 0.10.0
 
 - Windows installer (per user, no admin rights): Start-menu entries, optional desktop icon, uninstaller. The ZIP stays

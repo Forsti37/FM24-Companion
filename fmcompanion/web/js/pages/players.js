@@ -91,7 +91,9 @@ export function Players({ query }) {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? (e.target.checked ? "1" : "") : e.target.value });
   const apply = (e) => { e && e.preventDefault(); setOffset(0); setApplied({ ...f }); setAppliedWhere(where); store.set("fmc.players.where", where); };
   const reset = () => { setF(BLANK); setOffset(0); setApplied(BLANK); const w = { op: "and", conds: [] }; setWhere(w); setAppliedWhere(w); store.set("fmc.players.where", w); };
-  const austrian = () => { const n = { ...f, nation: "Austria" }; setF(n); setOffset(0); setApplied(n); };
+  const S = useStatus();
+  const myNation = (S && S.alerts && S.alerts.nation) || "";
+  const onlyNation = () => { const n = { ...f, nation: myNation }; setF(n); setOffset(0); setApplied(n); };
   const cols = [
     { k: "name", t: "Player", cls: "name", f: (p) => html`<${PLink} p=${p}/><${Tags} p=${p}/>` },
     { k: "age", t: "Age", num: true },
@@ -131,7 +133,7 @@ export function Players({ query }) {
       </div>
       <div class="row" style="margin-top:10px">
         <button class="btn primary" type="submit">Search</button>
-        <button class="btn" type="button" onClick=${austrian}>Austrians only</button>
+        ${myNation ? html`<button class="btn" type="button" onClick=${onlyNation}>${myNation} only</button>` : null}
         <button class="btn ghost" type="button" onClick=${reset}>Reset</button>
         <${Presets} page="players" current=${() => ({ f, where, cols: extra })}
           onLoad=${(p) => { setF({ ...BLANK, ...p.f }); setWhere(p.where || { op: "and", conds: [] }); setAppliedWhere(p.where || { op: "and", conds: [] }); if (p.cols) setExtra(p.cols); setOffset(0); setApplied({ ...BLANK, ...p.f }); }}/>

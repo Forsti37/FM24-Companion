@@ -4,13 +4,13 @@ const num = (v) => (v === "" || v == null ? null : +v);
 const asText = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
 const asNums = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => [k, +v]));
 
-function Thresholds({ positions, all, aut, setAll, setAut, peaks }) {
+function Thresholds({ positions, all, aut, setAll, setAut, peaks, nation }) {
   const [fill, setFill] = useState({ all: "", aut: "" });
   const f1_ = (v) => (v == null ? "–" : (+v).toFixed(1));
   const hint = (o) => (o ? html`<span class="small mute">${f1_(o["0.99"])} · ${f1_(o["0.999"])} · ${f1_(o["0.9999"])}</span>` : html`<span class="small mute">–</span>`);
   return html`<div class="tbl-wrap" style="margin-top:10px"><table>
     <thead><tr><th>Position</th><th>Threshold</th><th title="peak reached by the top 1% · 0.1% · 0.01% of players whose best position this is">Top 1% · 0.1% · 0.01%</th>
-      <th>Austrians</th><th>Top 1% · 0.1% · 0.01% (AUT)</th></tr></thead>
+      <th>${nation || "Your nation"}</th><th>Top 1% · 0.1% · 0.01% (${nation || "nation"})</th></tr></thead>
     <tbody>
       <tr><td class="mute small">all positions</td>
         <td><div class="row"><input style="width:64px" value=${fill.all} onInput=${(e) => setFill({ ...fill, all: e.target.value })}/>
@@ -21,7 +21,7 @@ function Thresholds({ positions, all, aut, setAll, setAut, peaks }) {
         <td><input style="width:64px" value=${all[p] ?? ""} onInput=${(e) => setAll({ ...all, [p]: e.target.value })} placeholder="off"/></td>
         <td>${hint(peaks && peaks.all[p])}</td>
         <td><input style="width:64px" value=${aut[p] ?? ""} onInput=${(e) => setAut({ ...aut, [p]: e.target.value })} placeholder="= left"/></td>
-        <td>${hint(peaks && peaks.austria[p])}</td></tr>`)}
+        <td>${hint(peaks && (peaks.nation || {})[p])}</td></tr>`)}
     </tbody></table></div>`;
 }
 
@@ -124,9 +124,9 @@ export function Settings() {
   const [club, setClub] = useState(cfg.club || "");
   const [form, setForm] = useState(cfg.formation.join(" "));
   const [lay, setLay] = useState((cfg.selection_layout || []).join(" "));
-  const [al, setAl] = useState({ enabled: !!s.alerts.enabled, max_age: s.alerts.max_age ?? "", toast: s.alerts.toast !== false });
+  const [al, setAl] = useState({ enabled: !!s.alerts.enabled, max_age: s.alerts.max_age ?? "", toast: s.alerts.toast !== false, nation: s.alerts.nation || "" });
   const [thrAll, setThrAll] = useState(asText(s.alerts.thresholds));
-  const [thrAut, setThrAut] = useState(asText(s.alerts.thresholds_austria));
+  const [thrAut, setThrAut] = useState(asText(s.alerts.thresholds_nation || s.alerts.thresholds_austria));
   const [auto, setAuto] = useState(cfg.auto_dump !== false);
   const [jump, setJump] = useState(cfg.ca_jump ?? 3);
   const [learnAge, setLearnAge] = useState(cfg.retrain_max_age ?? 21);
@@ -136,7 +136,7 @@ export function Settings() {
   const [busy, setBusy] = useState(false);
 
   const save = async (body, msg = "Saved.") => { await api("config", body); await refreshStatus(); toast(msg); };
-  const saveAlerts = () => save({ alerts: { ...al, max_age: num(al.max_age), thresholds: asNums(thrAll), thresholds_austria: asNums(thrAut) } },
+  const saveAlerts = () => save({ alerts: { ...al, max_age: num(al.max_age), thresholds: asNums(thrAll), nation: (al.nation || "").trim(), thresholds_nation: asNums(thrAut) } },
     "Alert settings saved. Press 'Re-check alerts' to apply them to the current data.");
   const run = async (path, label) => {
     setBusy(true); setOut(label + "…");
@@ -150,17 +150,18 @@ export function Settings() {
     <${WriteLog}/>
     <div class="card" style="grid-column:1 / -1"><h3>Potential alerts</h3>
       <p class="small mute">An alert (and a Windows notification) fires when a player's projected peak Meta in one of his natural positions reaches that
-        position's threshold. Empty = no alerts for that position. Austrians (first or second nationality) use their own value where you set one.
+        position's threshold. Empty = no alerts for that position. Players of the nation you set (first or second nationality; e.g. the national team you coach) use their own value where you set one.
         Ratings are 0–100 per position (100 = the best player FM allows there); the hints show what the top 1 % / 0.1 % / 0.01 % reach.</p>
       <div class="row">
         <label class="switch"><input type="checkbox" checked=${al.enabled} onChange=${(e) => setAl({ ...al, enabled: e.target.checked })}/>Alerts on</label>
         <label class="f">Max age<input style="width:70px" value=${al.max_age} onInput=${(e) => setAl({ ...al, max_age: e.target.value })} placeholder="any"/></label>
         <label class="switch"><input type="checkbox" checked=${al.toast} onChange=${(e) => setAl({ ...al, toast: e.target.checked })}/>Windows notification</label>
+        <label class="f" title="Players of this nation (as FM names it, e.g. Austria) get their own thresholds">Nation<input style="width:120px" value=${al.nation} onInput=${(e) => setAl({ ...al, nation: e.target.value })} placeholder="none"/></label>
         <div class="grow"></div>
         <button class="btn primary" onClick=${saveAlerts}>Save</button>
         <button class="btn" disabled=${busy} onClick=${() => run("analyze", "Re-check alerts")}>Re-check alerts on current data</button>
       </div>
-      <${Thresholds} positions=${s.positions} all=${thrAll} aut=${thrAut} setAll=${setThrAll} setAut=${setThrAut} peaks=${peaks.data}/>
+      <${Thresholds} positions=${s.positions} all=${thrAll} aut=${thrAut} setAll=${setThrAll} setAut=${setThrAut} peaks=${peaks.data} nation=${al.nation}/>
     </div>
 
     <div class="card"><h3>Reading the game</h3>

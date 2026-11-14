@@ -24,7 +24,7 @@ export function Home() {
     <div class="card"><h2>Potential alerts <a class="right" href="#/inbox?tab=alerts">open inbox →</a></h2>
       ${!s.alerts.enabled ? html`<div class="callout info">Alerts are off. Set your thresholds in <a href="#/settings">Settings</a>.</div>`
         : inbox.loading ? html`<${Loading}/>` : alerts.length ? html`<table><tbody>${alerts.slice(0, 8).map((a) => html`<tr class="click" onClick=${() => go("/player/" + a.uid)}>
-          <td class="name"><${PLink} p=${a}/>${a.austrian ? html`<span class="tag">AUT</span>` : null}</td><td>${a.age}</td><td class="mute">${a.club}</td>
+          <td class="name"><${PLink} p=${a}/>${a.national || a.austrian ? html`<span class="tag">${(s.alerts && s.alerts.nation) || "nation"}</span>` : null}</td><td>${a.age}</td><td class="mute">${a.club}</td>
           <td>${a.position}</td><td class="num"><${MetaV} v=${a.peak}/></td></tr>`)}</tbody></table>`
         : html`<div class="empty">No new alerts.</div>`}
     </div>

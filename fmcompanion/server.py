@@ -317,20 +317,21 @@ def mark_seen(body: dict) -> None:
 
 
 def peak_distribution(state: State) -> dict:
-    """Per best position: how many players reach a peak Meta (percentiles), all and Austrians."""
+    """Per best position: how many players reach a peak Meta (percentiles), all and your alert nation's."""
+    alerts = analysis.alert_settings(state.cfg)
     groups: dict = defaultdict(list)
     for p in state.players:
         r = state.ix(p)
         if r.get("pp") and r.get("pk") is not None:
             groups[(r["pp"], False)].append(r["pk"])
-            if analysis.is_austrian(p):
+            if analysis.is_national(p, alerts):
                 groups[(r["pp"], True)].append(r["pk"])
     qs = (0.99, 0.999, 0.9999)
     pct = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
-    out: dict = {"all": {}, "austria": {}}
+    out: dict = {"all": {}, "nation": {}}
     for (pos, aut), xs in groups.items():
         xs.sort()
-        out["austria" if aut else "all"][pos] = {"count": len(xs), **{str(q): pct(xs, q) for q in qs}}
+        out["nation" if aut else "all"][pos] = {"count": len(xs), **{str(q): pct(xs, q) for q in qs}}
     return out
 
 

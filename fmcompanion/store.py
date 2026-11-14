@@ -30,7 +30,7 @@ DEFAULT_CONFIG = {
     "currency": {"symbol": "€", "rate": 1.195},   # GBP -> your display currency (UI-matched for EUR)                   # uids you marked as unavailable (FM's injuries are read separately)
     "retrain_max_age": 21,               # up to this age a slot counts as learnable (buying, talents, retraining)
     "ca_jump": 3,                        # a CA rise of at least this much between dumps is a change
-    "alerts": {"enabled": False, "thresholds": {}, "thresholds_austria": {}, "max_age": None,
+    "alerts": {"enabled": False, "thresholds": {}, "nation": "", "thresholds_nation": {}, "max_age": None,
                "toast": True},           # per position: peak Meta in a natural position (potential.py)
 }
 

@@ -58,15 +58,27 @@ def alert_settings(cfg: dict) -> dict:
     return a
 
 
-def is_austrian(p: Player) -> bool:
-    return "Austria" in (p.nation, p.second_nation)
+def national(alerts: dict) -> str:
+    """The nation whose players get their own thresholds (Settings → Alerts; e.g. the national team you coach)."""
+    return (alerts.get("nation") or "").strip()
+
+
+def is_national(p: Player, alerts: dict) -> bool:
+    n = national(alerts)
+    return bool(n) and n in (p.nation, p.second_nation)
+
+
+def national_thresholds(alerts: dict) -> dict:
+    # "thresholds_austria": the key before the nation became a setting
+    return alerts.get("thresholds_nation") or alerts.get("thresholds_austria") or {}
 
 
 def thresholds_for(p: Player, alerts: dict) -> dict[str, float]:
-    """Position -> alert threshold; an Austrian's own value wins where one is set."""
+    """Position -> alert threshold; a player of your nation (first or second nationality) uses its value where one
+    is set."""
     out = {k: float(v) for k, v in (alerts.get("thresholds") or {}).items() if v is not None}
-    if is_austrian(p):
-        out.update({k: float(v) for k, v in (alerts.get("thresholds_austria") or {}).items() if v is not None})
+    if is_national(p, alerts):
+        out.update({k: float(v) for k, v in national_thresholds(alerts).items() if v is not None})
     return out
 
 
@@ -192,7 +204,7 @@ def find_alerts(players: dict[int, Player], cur: dict, alerts: dict, alerted: di
             continue
         alerted[uid] = peak
         out.append({"uid": int(uid), "date": date, "position": pos, "peak": round(peak, 2),
-                    "austrian": is_austrian(p), "threshold": thr, "seen": False})
+                    "national": is_national(p, alerts), "threshold": thr, "seen": False})
     return out
 
 
