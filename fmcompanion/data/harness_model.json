@@ -1,0 +1,273 @@
+{
+ "source": "FM-24-Match-Harness lab runs in the user's game (data/experiments/report.json, Nov 2026): our XI (3 CB, 2 WB, 2 DM, 2 wide AM, 1 ST) vs mirror and Man City, 10k paired seeds per confirmed arm; fitted by scripts/fit_harness_model.py with priors (attribute scale 0.5 +- 0.5, group weight 1 +- 0.5)",
+ "attribute_scale": {
+  "pace": 0.665,
+  "acceleration": 0.594,
+  "work_rate": 0.339,
+  "agility": 0.215,
+  "dribbling": 0.578,
+  "jumping_reach": 0.865,
+  "concentration": 0.184,
+  "balance": 0.311,
+  "stamina": 0.665,
+  "anticipation": 0.637,
+  "finishing": 0.327,
+  "strength": 0.796,
+  "important_matches": 0.449,
+  "dirtiness": 0.802,
+  "composure": 0.114,
+  "determination": 0.183,
+  "crossing": 0.085,
+  "decisions": 0.218,
+  "long_shots": 0.284,
+  "consistency": 0.749,
+  "heading": 0.153
+ },
+ "group_weight": {
+  "pace": {
+   "CB": 1.259,
+   "FB": 0.789,
+   "CM": 0.992,
+   "W": 1.195,
+   "ST": 0.272
+  },
+  "acceleration": {
+   "CB": 1.102,
+   "FB": 0.75,
+   "CM": 0.965,
+   "W": 1.289,
+   "ST": 0.686
+  },
+  "dribbling": {
+   "CB": 1.451,
+   "FB": 0.496,
+   "CM": 1.006,
+   "W": 1.045,
+   "ST": 0.555
+  },
+  "jumping_reach": {
+   "CB": 2.068,
+   "FB": 0.195,
+   "CM": 0.424,
+   "W": 0.965,
+   "ST": 0.628
+  },
+  "anticipation": {
+   "CB": 0.876,
+   "FB": 0.785,
+   "CM": 0.893,
+   "W": 1.275,
+   "ST": 1.465
+  },
+  "work_rate": {
+   "CB": 1.004,
+   "FB": 0.679,
+   "CM": 0.804,
+   "W": 1.274,
+   "ST": 1.474
+  },
+  "heading": {
+   "CB": 1.471,
+   "FB": 0.797,
+   "CM": 0.797,
+   "W": 0.797,
+   "ST": 0.804
+  }
+ },
+ "group_default": {
+  "ST": 1.129,
+  "CM": 0.961,
+  "CB": 0.726,
+  "W": 1.442,
+  "FB": 0.944
+ },
+ "xi_groups": {
+  "CB": 3,
+  "FB": 2,
+  "CM": 2,
+  "W": 2,
+  "ST": 1
+ },
+ "validation": {
+  "spread13": {
+   "harness": 11.32,
+   "fitted": 11.6
+  },
+  "spread14": {
+   "harness": 23.53,
+   "fitted": 23.2
+  },
+  "star20_ST": {
+   "harness": 7.94,
+   "fitted": 6.5
+  },
+  "star20_DM": {
+   "harness": 8.24,
+   "fitted": 8.0
+  },
+  "star20_DC": {
+   "harness": 9.38,
+   "fitted": 10.7
+  },
+  "star20_AMR": {
+   "harness": 14.7,
+   "fitted": 11.1
+  },
+  "pace5": {
+   "harness": -42.87,
+   "fitted": -45.1
+  },
+  "pace10": {
+   "harness": -23.83,
+   "fitted": -21.4
+  },
+  "pace20": {
+   "harness": 7.9,
+   "fitted": 7.5
+  },
+  "acceleration10": {
+   "harness": -20.13,
+   "fitted": -19.9
+  },
+  "anticipation5": {
+   "harness": -6.32,
+   "fitted": -6.6
+  },
+  "CB_pace6": {
+   "harness": -13.6,
+   "fitted": -15.3
+  },
+  "FB_pace6": {
+   "harness": -5.61,
+   "fitted": -6.3
+  },
+  "CM_pace6": {
+   "harness": -6.97,
+   "fitted": -7.9
+  },
+  "W_pace6": {
+   "harness": -8.29,
+   "fitted": -9.3
+  },
+  "ST_pace6": {
+   "harness": -0.18,
+   "fitted": -0.8
+  },
+  "CB_jumping_reach6": {
+   "harness": -9.7,
+   "fitted": -7.5
+  },
+  "W_jumping_reach18": {
+   "harness": 2.86,
+   "fitted": 2.1
+  },
+  "CB_dribbling18": {
+   "harness": 4.31,
+   "fitted": 3.1
+  }
+ },
+ "gk_pts_per_point": {
+  "aerial_reach": 0.104,
+  "agility": 0.34,
+  "anticipation": 0.01,
+  "concentration": 0.032,
+  "decisions": 0.047,
+  "handling": 0.104,
+  "reflexes": 0.377,
+  "acceleration": 0.229,
+  "pace": 0.229
+ },
+ "_linear": "outfield attributes outside BB's curves: season points per player per attribute point vs 10",
+ "linear": {
+  "tackling": 0.01,
+  "first_touch": 0.0298,
+  "flair": 0.0072,
+  "teamwork": 0.0118,
+  "bravery": 0.0029,
+  "leadership": 0.0109
+ },
+ "_interaction": "whole-XI synergy when pace+acceleration and the other attribute both go 10 -> 20 (T9), beyond the two main effects: [points, SE]; per player = points / 10",
+ "interaction": {
+  "dribbling": [
+   2.56,
+   0.84
+  ],
+  "work_rate": [
+   -0.98,
+   0.84
+  ],
+  "jumping_reach": [
+   2.51,
+   0.83
+  ]
+ },
+ "_professionalism": "whole XI (11) at the level, team season points (confirm_matchday 1; first pass 10 / 20)",
+ "professionalism": {
+  "1": -2.1,
+  "10": 0.2,
+  "20": 0.2
+ },
+ "_matchday": "team season points vs a perfect state, all 11 players (confirm_matchday, 10k); first-pass levels (85/80/70, 50/35, fatigue 600) scaled x2 like the overlapping arms",
+ "condition": {
+  "100": 0.0,
+  "95": -6.0,
+  "90": -11.7,
+  "85": -19.7,
+  "80": -32.3,
+  "70": -60.0
+ },
+ "sharpness": {
+  "100": 0.0,
+  "90": -4.5,
+  "75": -14.4,
+  "50": -44.0,
+  "35": -64.2
+ },
+ "morale": {
+  "20": 0.0,
+  "15": -2.1,
+  "10": -3.4,
+  "5": -4.0,
+  "1": -4.5
+ },
+ "fatigue": {
+  "0": 0.0,
+  "400": -2.4,
+  "600": -10.6
+ },
+ "matchday_players": 11,
+ "_personality": "whole XI (11 players) set to the level, team season points vs the XI's own level (personality_base)",
+ "pressure": {
+  "1": -14.8,
+  "10": -0.4,
+  "20": 3.2
+ },
+ "temperament": {
+  "1": -3.6,
+  "10": 0.8,
+  "20": 1.1
+ },
+ "personality_base": {
+  "pressure": 12.3,
+  "temperament": 13.6,
+  "professionalism": 14.5
+ },
+ "_familiarity": "10 outfielders at the rating in their slot (confirm_positions 10k: 18/15/12 vs mirror and Man City; familiarity_low 5k: 11/10 vs Man City only, scaled x1.32 = pooled/Man City at 12 and 15). 8 and 9 crash FM24 (--keep-build); below 10 the 11 -> 10 slope is continued",
+ "familiarity": {
+  "20": 0.0,
+  "18": -1.2,
+  "15": -2.9,
+  "12": -10.2,
+  "11": -11.1,
+  "10": -13.7
+ },
+ "_weak_foot": "10 outfielders, main foot 20, weak foot at the level (confirm_feet, 10k)",
+ "weak_foot": {
+  "20": 0.0,
+  "16": -1.7,
+  "8": -3.0,
+  "1": -4.6
+ },
+ "_wrong_side": "wrong-side minus right-side arm per player: full-backs -1.0 / 2, wingers -0.7 / 2; CBs none",
+ "wrong_side_per_player": 0.43
+}

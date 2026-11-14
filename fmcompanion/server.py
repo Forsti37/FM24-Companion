@@ -1,0 +1,1300 @@
+"""Local app server: stdlib HTTP on 127.0.0.1, JSON API + the single-page UI in web/.
+
+A background poller reads only the game date from FM24 (read-only) once a minute; when the date
+has moved on and stayed put for one poll, it runs a dump in a child interpreter, which also indexes
+the snapshot, records changes and raises alerts (analysis.after_dump).
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import sys
+import threading
+import time
+import traceback
+from collections import defaultdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from statistics import mean
+from typing import Optional
+from urllib.parse import parse_qs, urlparse
+
+from . import analysis
+from . import depth
+from . import fields
+from . import gamefiles
+from . import settings
+from . import ceiling
+from . import potential as POT
+from . import research as R
+from . import scale
+from . import store
+from .buying import rank_targets
+from .development import TEAM_TRAINING, minutes_advice, plan, project_best, public, rank_training
+from .lineup import FORMATIONS, best_xi, rotation_report
+from .model import (POSITIONS, Player, explain, flags, foot_penalty, matchday_adjustment, meta, proficiency_penalty,
+                    slot_position, slot_score)
+from .rca import rca, retrain_options
+from .season import next_fixture, training_check, week_summary
+
+WEB = Path(__file__).parent / "web"
+# keys the UI may change; anything else in POST /api/config is ignored
+CONFIG_KEYS = ("club", "formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "managed_selections",
+               "automation", "names", "team_labels", "thresholds", "snapshots", "meta_weights", "filter_presets")
+POLL_SECONDS = 60
+# The harness / experiments modules are not shipped in the public release (scripts/build_release.py).
+import importlib.util as _ilu
+EXPERIMENTS = _ilu.find_spec("fmcompanion.lab") is not None and _ilu.find_spec("fmcompanion.harness") is not None
+
+
+def game_files(state) -> dict:
+    """FM's own training and match-engine files from the install (read-only, cached by mtime)."""
+    out = {"install": None, "training": None, "engine": None, "error": None}
+    try:
+        inst = gamefiles.find_install(state.cfg)
+        out["install"] = str(inst) if inst else None
+        out["training"] = gamefiles.training_tables(inst)
+        out["engine"] = gamefiles.engine_info(inst)
+    except Exception as e:                         # a missing/odd install must never break a page
+        out["error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
+def season_files(state) -> dict:
+    g = game_files(state)
+    days = (state.context.get("training_week") or {}).get("days") or []
+    return {"week_emphasis": gamefiles.week_emphasis(g["training"], days), "engine": g["engine"],
+            "files_error": g["error"], "fm_install": g["install"]}
+
+
+class State:
+    def __init__(self):
+        self.engine: dict = {"status": "idle"}
+        self.lab_cache: dict = {}
+        self.live: dict = {"running": False, "ram_date": None, "dumping": False, "last_output": "",
+                           "checked": None, "error": None}
+        self.lock = threading.Lock()
+        self.quit = lambda: None                   # set by serve(): stops the HTTP server
+        self.reload()
+
+    def reload(self):
+        self.cfg = store.load_config()
+        snap = store.load_snapshot()
+        self.game_date = snap.get("game_date")
+        self.context = snap.get("context") or {}
+        self.clubs = {c["id"]: c for c in snap.get("clubs") or [] if c.get("id") is not None}
+        self.players = store.to_players(snap.get("players", []), self.cfg, self.context, self.game_date,
+                                       snap.get("clubs"))
+        self.home_facilities = store.home_facilities(self.context, snap.get("clubs"))
+        self.by_uid = {p.uid: p for p in self.players}
+        for p in self.players:                     # dumps without a club list: names from contracts
+            if p.club_id is not None and p.club_id not in self.clubs:
+                self.clubs[p.club_id] = {"id": p.club_id, "name": p.club}
+        self.index = analysis.load_index(self.game_date) if self.game_date else {}
+        self._depth = None
+        self.loaded_at = time.time()             # open pages reload when this changes (new dump)
+        self._club_stats = None
+
+    # selections ------------------------------------------------------------------------
+    @property
+    def own(self):
+        return [p for p in self.players if p.own]
+
+    @property
+    def first_team(self):
+        return [p for p in self.players if p.first_team]
+
+    def scoped(self, scope: Optional[str]):
+        """first (default) = first-team squad list; club = rest of the club (academy, loans); all."""
+        if scope == "all":
+            return self.own
+        if scope == "club":                      # FM's squad list keeps loaned-out players; its UI doesn't
+            return [p for p in self.players if p.own and (not p.first_team or p.loan_club)]
+        return [p for p in self.first_team if not p.loan_club]
+
+    def depth(self) -> dict:
+        """The three-team depth chart (depth.py), cached until pins, config or the snapshot change."""
+        if self._depth is None:
+            self._depth = depth.build(self.own, self.cfg.get("formation") or [],
+                                      (self.cfg.get("depth") or {}).get("pins"),
+                                      labels={t: settings.team_label(self.cfg, t) for t in ("first", "b", "u18")})
+        return self._depth
+
+    def invalidate_depth(self):
+        self._depth = None
+
+    def ix(self, p: Player) -> dict:
+        return self.index.get(str(p.uid)) or {}
+
+    def meta_now(self, p: Player) -> float:
+        """Rating 0..100 in his best natural position (index, else computed)."""
+        m = self.ix(p).get("m")
+        return float(m) if m is not None else scale.player_rating(p)[1]
+
+    def club_stats(self) -> dict:
+        if self._club_stats is None:
+            groups = defaultdict(list)
+            for p in self.players:
+                if p.club_id is not None:
+                    groups[p.club_id].append(p)
+            out = {}
+            for cid, ps in groups.items():
+                metas = sorted((self.meta_now(p) for p in ps), reverse=True)
+                cas = [p.ca for p in ps if p.ca]
+                ages = [p.age for p in ps if p.age is not None]
+                out[cid] = {"players": len(ps), "avg_ca": round(mean(cas), 1) if cas else None,
+                            "top_ca": max(cas) if cas else None,
+                            "avg_age": round(mean(ages), 1) if ages else None,
+                            "top11_meta": round(mean(metas[:11]), 2) if metas else None,
+                            "best_peak": max((self.ix(p).get("pk") or -99 for p in ps), default=None)}
+            self._club_stats = out
+        return self._club_stats
+
+
+# ---- rows --------------------------------------------------------------------------------------
+def row(state: State, p: Player, extra: bool = False) -> dict:
+    ix = state.ix(p)
+    r = {"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "club_id": p.club_id,
+         "nation": p.nation, "second_nation": p.second_nation, "positions": p.best_positions(15),
+         "ca": p.ca, "pa": p.pa, "cap": p.ca_limit, "dev_ceiling": p.dev_ceiling,
+         "meta": round(state.meta_now(p), 2), "peak": ix.get("pk"),
+         "peak_pos": ix.get("pp"), "peak_exact": ix.get("x"), "value": p.value, "wage": p.wage,
+         "contract_expires": p.contract_expires, "injured": p.injured, "injury_until": p.injury_until, "loan_club": p.loan_club,
+         "own": p.own, "first_team": p.first_team, "team": p.team}
+    if extra:
+        r.update({"condition": p.condition, "sharpness": p.sharpness, "morale": p.morale,
+                  "fatigue": p.fatigue, "readiness_fresh": p.readiness_fresh,
+                  "readiness_updated": p.readiness_updated,
+                  "why": [(k, scale.delta(v, ix.get("pp") or "DC")) for k, v in explain(p, 3)], "flags": flags(p),
+                  "development_day": p.development_day, "late_bloomer": p.late_bloomer,
+                  "matchday": fields.FIELDS["matchday"].get(state, p) if p.readiness_fresh is not None else None})
+    return r
+
+
+SORTS = {"name": lambda r: r["name"], "age": lambda r: r["age"] or 0, "ca": lambda r: r["ca"] or 0,
+         "pa": lambda r: r["pa"] or 0, "cap": lambda r: r["cap"] or 0, "meta": lambda r: r["meta"], "peak": lambda r: r["peak"] or -99,
+         "value": lambda r: r["value"] or 0, "contract": lambda r: r["contract_expires"] or "9999",
+         "club": lambda r: r["club"] or ""}
+
+
+def search_players(state: State, q: dict) -> dict:
+    """Filter the whole database; cheap checks first, Meta/peak from the index."""
+    text = (q.get("q") or "").casefold().strip()
+    num = lambda k: float(q[k]) if q.get(k) not in (None, "") else None
+    min_age, max_age, min_ca, min_pa = num("min_age"), num("max_age"), num("min_ca"), num("min_pa")
+    min_peak, min_meta, max_value = num("min_peak"), num("min_meta"), num("max_value")
+    pos = q.get("pos") or None
+    nation = (q.get("nation") or "").casefold() or None
+    club = (q.get("club") or "").casefold() or None
+    contract_before = q.get("contract_before") or None
+    only = q.get("only") or None
+    uids = None
+    ctx = state.context
+    if only == "targets":
+        uids = {t["uid"] for t in ctx.get("targets") or []}
+    elif only == "shortlists":
+        uids = {u for v in (ctx.get("shortlists") or {}).values() for u in v}
+    elif only and only.startswith("list:"):
+        uids = set((ctx.get("shortlists") or {}).get(only[5:], []))
+    exclude_own = q.get("own") != "1"
+    cheap, costly = fields.compile_where(json.loads(q["where"]) if q.get("where") else None)
+    hits = []
+    for p in state.players:
+        if uids is not None and p.uid not in uids:
+            continue
+        if exclude_own and p.own:
+            continue
+        if min_age is not None and (p.age is None or p.age < min_age):
+            continue
+        if max_age is not None and (p.age is None or p.age > max_age):
+            continue
+        if min_ca is not None and (p.ca or 0) < min_ca:
+            continue
+        if min_pa is not None and (p.pa or 0) < min_pa:
+            continue
+        if max_value is not None and p.value is not None and p.value > max_value:
+            continue
+        if pos and p.positions.get(pos, 0) < R.NATURAL_THRESHOLD:
+            continue
+        if nation and nation not in ((p.nation or "").casefold(), (p.second_nation or "").casefold()):
+            continue
+        if club and club not in (p.club or "").casefold():
+            continue
+        if contract_before and not (p.contract_expires and p.contract_expires <= contract_before):
+            continue
+        if text and text not in p.name.casefold():
+            continue
+        ix = state.ix(p)
+        if min_peak is not None and (ix.get("pk") is None or ix["pk"] < min_peak):
+            continue
+        if min_meta is not None and state.meta_now(p) < min_meta:
+            continue
+        if cheap is not None and not cheap(state, p):
+            continue
+        hits.append(p)
+    if costly is not None:                       # model-evaluated conditions only on what is left
+        hits = [p for p in hits if costly(state, p)]
+    sort_key = q.get("sort") or "peak"
+    desc = q.get("dir", "desc") != "asc"
+    off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 100), 500)
+    if sort_key in SORTS:
+        rows = [row(state, p) for p in hits]
+        rows.sort(key=SORTS[sort_key], reverse=desc)
+        page = rows[off:off + lim]
+    elif sort_key in fields.FIELDS:              # any field: sort players, build rows for the page only
+        f = fields.FIELDS[sort_key]
+        keyed = [(f.get(state, p), p) for p in hits]
+        present = sorted((t for t in keyed if t[0] is not None), key=lambda t: t[0], reverse=desc)
+        ordered = [p for _, p in present] + [p for v, p in keyed if v is None]
+        page = [row(state, p) for p in ordered[off:off + lim]]
+    else:
+        page = [row(state, p) for p in hits[off:off + lim]]
+    extra = [c for c in (q.get("cols") or "").split(",") if c]
+    if extra:
+        for r in page:
+            r.update(fields.values(state, state.by_uid[r["uid"]], extra))
+    return {"total": len(hits), "rows": page}
+
+
+def inbox_view(state: State) -> dict:
+    ib = analysis.load_inbox()
+    clubs = state.clubs
+    batches = []
+    for b in reversed(ib.get("batches", [])):
+        seen = set(b.get("seen", []))
+        def rows_for(uids):
+            return [row(state, state.by_uid[u]) | {"seen": u in seen} for u in uids if u in state.by_uid]
+        batches.append({
+            "from": b["from"], "to": b["to"],
+            "new": rows_for(b.get("new", [])),
+            "transfers": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
+                           "from_club": (clubs.get(t["from"]) or {}).get("name"),
+                           "to_club": (clubs.get(t["to"]) or {}).get("name")}
+                          for t in b.get("transfers", []) if t["uid"] in state.by_uid],
+            "ca_jumps": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
+                          "ca_from": t["from"], "ca_to": t["to"]}
+                         for t in b.get("ca_jumps", []) if t["uid"] in state.by_uid],
+        })
+    alerts = [{**row(state, state.by_uid[a["uid"]]), **a} for a in reversed(ib.get("alerts", []))
+              if a["uid"] in state.by_uid]
+    return {"batches": batches, "alerts": alerts}
+
+
+def unseen_counts(state: State) -> dict:
+    ib = analysis.load_inbox()
+    changes = 0
+    for b in ib.get("batches", []):
+        seen = set(b.get("seen", []))
+        for k in ("new", "transfers", "ca_jumps"):
+            changes += sum(1 for x in b.get(k, []) if (x if isinstance(x, int) else x["uid"]) not in seen)
+    return {"changes": changes, "alerts": sum(1 for a in ib.get("alerts", []) if not a.get("seen"))}
+
+
+def mark_seen(body: dict) -> None:
+    ib = analysis.load_inbox()
+    uids = set(body.get("uids") or [])
+    everything = body.get("all")
+    if body.get("kind") == "alerts":
+        for a in ib.get("alerts", []):
+            if everything or a["uid"] in uids:
+                a["seen"] = True
+    else:
+        for b in ib.get("batches", []):
+            if body.get("batch") not in (None, b["to"]):
+                continue
+            ids = set(b.get("new", [])) | {t["uid"] for t in b.get("transfers", [])} | \
+                  {t["uid"] for t in b.get("ca_jumps", [])}
+            b["seen"] = sorted(set(b.get("seen", [])) | (ids if everything else ids & uids))
+    analysis.save_inbox(ib)
+
+
+def peak_distribution(state: State) -> dict:
+    """Per best position: how many players reach a peak Meta (percentiles), all and Austrians."""
+    groups: dict = defaultdict(list)
+    for p in state.players:
+        r = state.ix(p)
+        if r.get("pp") and r.get("pk") is not None:
+            groups[(r["pp"], False)].append(r["pk"])
+            if analysis.is_austrian(p):
+                groups[(r["pp"], True)].append(r["pk"])
+    qs = (0.99, 0.999, 0.9999)
+    pct = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
+    out: dict = {"all": {}, "austria": {}}
+    for (pos, aut), xs in groups.items():
+        xs.sort()
+        out["austria" if aut else "all"][pos] = {"count": len(xs), **{str(q): pct(xs, q) for q in qs}}
+    return out
+
+
+# ---- background work --------------------------------------------------------------------------
+def _run_module(module: str, *args: str) -> str:
+    """Read-only helpers (dump, probes) run in a child interpreter; output is also saved to FMC_DATA."""
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", module, *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=1800,
+                       cwd=str(Path(__file__).resolve().parent.parent))
+    out = r.stdout + r.stderr
+    try:
+        store.DATA.mkdir(parents=True, exist_ok=True)
+        (store.DATA / f"last_{module.rsplit('.', 1)[-1]}.txt").write_text(out, encoding="utf-8")
+    except OSError:
+        pass
+    return out
+
+
+def run_dump(state: State) -> str:
+    with state.lock:
+        if state.live["dumping"]:
+            return "a dump is already running"
+        state.live["dumping"] = True
+    try:
+        out = _run_module("fmcompanion.cli", "dump")
+        state.live["last_output"] = out[-4000:]
+        state.reload()
+        try:
+            store.prune_stored(state.cfg)
+        except OSError:
+            pass
+        try:
+            from .memory import writer
+            writer.reset_session()          # fresh pointers after every read (the game may have been reloaded)
+        except Exception:
+            pass
+        auto_focus(state)
+        auto_shortlists(state)
+        auto_schedules(state)
+        auto_selections(state)
+        auto_listing(state)
+        return out
+    finally:
+        state.live["dumping"] = False
+
+
+def auto_focus(state: State) -> None:
+    """After a dump: set every player's best Additional Focus in FM (approved 2026-11-12; config auto_focus)."""
+    if not settings.automation(state.cfg, "focus"):
+        return
+    try:
+        from .memory import writer
+        changes = writer.focus_changes(training_check(state.players, state.context))
+        res = writer.apply_focus(changes) if changes else []
+        ind = state.context.setdefault("individual", {})
+        for r in res:
+            if r["ok"]:
+                ind.setdefault(str(r["uid"]), {})["focus"] = r["to"]
+        state.live["auto_focus"] = {"at": time.time(), "set": sum(r["ok"] for r in res),
+                                    "failed": [r for r in res if not r["ok"]]}
+    except Exception as e:                           # FM closed meanwhile, another build ...
+        state.live["auto_focus"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def schedule_plan(state: State, apply: bool = False) -> dict:
+    """Planned weeks for the three teams (schedules.py) and friendly suggestions; apply writes all three."""
+    from . import schedules
+    from .memory import writer
+    today = state.game_date or ""
+    cal = writer.team_calendar()
+    out = {}
+    for kind, c in cal.items():
+        ws, fx = c["weeks"], [f["date"] for f in c["fixtures"] if f.get("date") and f.get("score") is None]
+        plan = schedules.plan_weeks(ws, kind, today, fixtures=fx,
+                                    target=(settings.threshold(state.cfg, "attacking_sessions") or {}).get(kind))
+        out[kind] = {"weeks": [{k: v for k, v in w.items() if k != "codes"} for w in plan],
+                     "changes": sum(len(w["changes"]) for w in plan),
+                     "friendlies": schedules.friendly_weeks(ws, today) if kind != "first" else []}
+        if kind != "first":
+            out[kind]["month"] = friendlies_needed(state, kind, ws, today, fx)
+        if apply and out[kind]["changes"]:
+            out[kind]["result"] = writer.set_weeks(kind, [{"monday": w["monday"], "codes": w["codes"]} for w in plan])
+    return out
+
+
+def friendlies_needed(state: State, kind: str, weeks: list[dict], today: str, fixtures: list = ()) -> dict:
+    """How many more games the team needs this month so every player of its depth chart with growth to come reaches
+    the 125 match points of full development (points per full game: RESEARCH.md, your save)."""
+    import math
+    from . import minutes, schedules
+    from .depth import ROLES
+    per_game = schedules.POINTS_PER_GAME[kind]
+    team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
+    uids = {c["uid"] for sl in (team or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
+    starts = 0
+    short = []
+    for u in uids:
+        p = state.by_uid.get(u)
+        pk = state.ix(p).get("pk") if p else None
+        if not p or pk is None or float(pk) - state.meta_now(p) < 3:
+            continue                       # no growth to come: he needs no minutes for development
+        games = math.ceil(max(0, minutes.FULL_POINTS - (p.match_points or 0)) / per_game)
+        if games:
+            starts += games
+            short.append({"uid": u, "name": p.name, "points": p.match_points or 0, "games": games})
+    left = schedules.matches_left_in_month(weeks, today, fixtures)
+    need = max(0, math.ceil(starts / 11) - left)
+    return {"players": len(short), "starts_needed": starts, "matches_left": left, "friendlies": need,
+            "per_game": per_game, "short": sorted(short, key=lambda r: -r["games"])[:15]}
+
+
+def friendlies_view(state: State) -> dict:
+    """Friendly dates for Liefering and U18 until the season ends (schedules.friendly_plan)."""
+    from . import schedules
+    from .memory import writer
+    today = state.game_date or ""
+    cal = writer.team_calendar()
+    out = {"season_end": schedules.season_end(today), "teams": {}}
+    for kind in ("b", "u18"):
+        ws = cal[kind]["weeks"]
+        fx = [f["date"] for f in cal[kind]["fixtures"] if f.get("date") and f.get("score") is None]
+        month = friendlies_needed(state, kind, ws, today, fx)
+        growing = month["players"]
+        cur = today[:7]
+        per_month = {"default": growing,
+                     cur: month["starts_needed"] / schedules.GAMES_PER_PLAYER}     # this month: actual points so far
+        out["teams"][kind] = {"growing_players": growing, "fixtures": len(fx),
+                              "dates": schedules.friendly_plan(ws, today, per_month, fixtures=fx,
+                                                               max_per_week=settings.threshold(state.cfg, "friendlies_per_week"))}
+    return out
+
+
+def auto_schedules(state: State) -> None:
+    """After a dump: apply the schedule rules of all three teams in FM (config auto_schedules, default on)."""
+    if not settings.automation(state.cfg, "schedules"):
+        return
+    try:
+        res = schedule_plan(state, apply=True)
+        state.live["auto_schedules"] = {"at": time.time(), "changed": {k: v["changes"] for k, v in res.items()}}
+    except Exception as e:
+        state.live["auto_schedules"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def auto_selections(state: State) -> None:
+    """After a dump: refill fmcompFirst (best XI today), fmcompLief / fmcompU18 (who needs minutes now); config
+    auto_selections, default on. Load the selection in FM before each match."""
+    if not settings.automation(state.cfg, "selections"):
+        return
+    res = {}
+    for kind in ("first", "b", "u18"):
+        try:
+            r = selection_plan(state, kind, True)
+            res[kind] = r.get("error") or r.get("result")
+        except Exception as e:
+            res[kind] = f"{type(e).__name__}: {e}"
+    state.live["auto_selections"] = {"at": time.time(), "results": res}
+
+
+def listing_changes(state: State) -> list[dict]:
+    """Sell candidates -> transfer list, loan candidates -> loan list (only adds; never removes your own listings)."""
+    from . import squadplan
+    plan = squadplan.plan(state, talents_view(state))
+    return ([{"uid": r["uid"], "name": r["name"], "transfer": True} for r in plan["sell"] if not r.get("listed")] +
+            [{"uid": r["uid"], "name": r["name"], "loan": True} for r in plan["loan_out"] if not r.get("listed")])
+
+
+def auto_listing(state: State) -> None:
+    """After a dump: put new sell/loan candidates on FM's transfer/loan list (config auto_listing, default on;
+    approved 2026-11-14 after the Freddy Lozano test)."""
+    if not settings.automation(state.cfg, "listing"):
+        return
+    try:
+        from .memory import writer
+        ch = listing_changes(state)
+        res = writer.set_listing(ch) if ch else []
+        state.live["auto_listing"] = {"at": time.time(), "listed": sum(r["ok"] for r in res),
+                                      "failed": [r for r in res if not r["ok"]]}
+    except Exception as e:
+        state.live["auto_listing"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def auto_shortlists(state: State) -> None:
+    """After a dump: refill the managed FM shortlists (config auto_shortlists, default on)."""
+    if not settings.automation(state.cfg, "shortlists"):
+        return
+    try:
+        from . import squadplan
+        from .memory import writer
+        plan = squadplan.shortlist_plan(state, lambda q: transfer_targets(state, q))
+        res = []
+        for lst in plan["lists"].values():
+            try:
+                res.append(writer.shortlist_set(lst["name"], [r["uid"] for r in lst["players"]]))
+            except writer.WriteError as e:
+                res.append({"name": lst["name"], "error": str(e)})
+        state.live["auto_shortlists"] = {"at": time.time(), "results": res}
+    except Exception as e:
+        state.live["auto_shortlists"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def poll_game(state: State, stop: threading.Event) -> None:
+    """Watch the in-game date (read-only); dump once it has moved on and stayed put for a poll."""
+    reader, seen_date, stable = None, None, 0
+    while not stop.is_set():
+        try:
+            if reader is None:
+                from .memory.fm24_layout import FM24Reader
+                from .memory.process import Win32Process
+                reader = FM24Reader(Win32Process(), log=lambda *a: None).locate_clock()
+            d = reader.game_date()
+            if d is None:
+                raise RuntimeError("game date not readable (no save loaded?)")
+            iso = d.isoformat()
+            state.live.update(running=True, ram_date=iso, error=None, checked=time.time())
+            stable = stable + 1 if iso == seen_date else 0
+            seen_date = iso
+            if (state.cfg.get("auto_dump") and stable >= 1 and iso > (state.game_date or "")
+                    and not state.live["dumping"]):
+                run_dump(state)
+        except Exception as e:                       # game closed, restarted, not on Windows
+            if reader is not None:
+                try:
+                    reader.src.close()
+                except Exception:
+                    pass
+            reader = None
+            state.live.update(running=False, error=str(e), checked=time.time())
+        stop.wait(POLL_SECONDS)
+
+
+def dump_from_memory(log=print) -> str:
+    from dataclasses import asdict
+    from .memory.process import Win32Process
+    from .memory.fm24_layout import FM24Reader
+    from .memory.fm24_context import FM24Context
+    src = Win32Process()
+    try:
+        from .memory import parallel
+        rd = FM24Reader(src, log).resolve()
+        recs = parallel.players(rd, log=log)          # several read-only processes (~6 s instead of ~25-50 s)
+        with_club = sum(1 for r in recs if r.get("club"))
+        log(f"Players with a club: {with_club}, free/without club: {len(recs) - with_club}")
+        ctx = asdict(FM24Context(rd).read())
+        log(f"Context: {ctx.get('manager')} @ {ctx.get('club')}, squad {len(ctx.get('squad_uids') or [])}, "
+            f"fixtures {len(ctx.get('fixtures') or [])}, shortlists "
+            f"{ {k: len(v) for k, v in (ctx.get('shortlists') or {}).items()} }, "
+            f"targets {len(ctx.get('targets') or [])}" + (f", problems: {ctx['problems']}" if ctx.get('problems') else ""))
+        clubs = rd.clubs()
+        log(f"Clubs: {len(clubs)}")
+        path = store.save_snapshot(recs, rd.game_date(), context=ctx, clubs=clubs)
+    finally:
+        src.close()
+    analysis.after_dump({"game_date": path.name.split(".")[0], "players": recs, "context": ctx, "clubs": clubs},
+                        log=log)
+    return str(path)
+
+
+def run_engine_job(state: State, kind: str, body: dict) -> None:
+    from .harness import Harness, engine_best_xi, engine_transfer, find_fm24ctl
+    try:
+        exe = find_fm24ctl(state.cfg)
+        if not exe:
+            raise RuntimeError("Set the path to fm24ctl.exe in Settings (FM-24-Match-Harness release).")
+        h = Harness(exe, log=lambda m: state.engine.setdefault("log", []).append(m))
+        fx = h.export()
+        seeds = body.get("seeds") or ("1-300" if kind == "xi" else "1-500")
+        if kind == "xi":
+            res = engine_best_xi(h, fx, state.by_uid, seeds=seeds, top_k=int(body.get("top_k", 3)))
+        else:
+            res = engine_transfer(h, fx, state.by_uid, int(body["uid"]), seeds=seeds)
+        state.engine = {"status": "done", "kind": kind, "result": res}
+    except Exception as e:
+        state.engine = {"status": "error", "kind": kind, "error": str(e)}
+
+
+def transfer_targets(state: State, q: dict) -> dict:
+    """XI upgrades, paged ({total, rows}); the index's Meta prefilters so only plausible candidates are
+    slot-scored. Filters: age range, nation (incl. 2nd), club, max value, list, and the AND/OR field filter."""
+    form = state.cfg["formation"]
+    only = None
+    src = q.get("only")
+    ctx = state.context
+    if src == "targets":
+        only = {t["uid"] for t in ctx.get("targets") or []}
+    elif src == "shortlists":
+        only = {u for v in (ctx.get("shortlists") or {}).values() for u in v}
+    elif src and src.startswith("list:"):
+        only = set((ctx.get("shortlists") or {}).get(src[5:], []))
+    xi = [p for p in state.first_team if p.available]
+    floor = None
+    if len(xi) >= len(form) and only is None:
+        from .buying import slot_baselines
+        base = slot_baselines(xi, form)
+        rated = {s: scale.rating(v, slot_position(s)) for s, v in base.items()}
+        out = [v for s, v in rated.items() if s != "GK"]
+        # 3 Meta points = largest wrong-foot penalty
+        floor = {True: rated.get("GK", -99.0),
+                 False: (min(out) - 3.0 * scale.per_point("DC")) if out else -99.0}
+    young = int(state.cfg.get("retrain_max_age") or 0)
+    # young players may be worth far more in a slot they'd learn: a wider prefilter for them
+    young_margin = 8.0 * scale.per_point("DC")
+    mode = "peak" if q.get("mode") == "peak" else "now"
+    # peak mode prefilters on the index's peak rating instead of today's
+    level = (lambda p: state.ix(p).get("pk") or -99.0) if mode == "peak" else state.meta_now
+    num = lambda k: float(q[k]) if q.get(k) not in (None, "") else None
+    min_age, max_age = num("min_age"), num("max_age")
+    nation = (q.get("nation") or "").casefold() or None
+    club = (q.get("club") or "").casefold() or None
+    cheap, costly = fields.compile_where(json.loads(q["where"]) if q.get("where") else None)
+
+    def wanted(p: Player) -> bool:
+        if min_age is not None and (p.age is None or p.age < min_age):
+            return False
+        if max_age is not None and (p.age is None or p.age > max_age):
+            return False
+        if nation and nation not in ((p.nation or "").casefold(), (p.second_nation or "").casefold()):
+            return False
+        if club and club not in (p.club or "").casefold():
+            return False
+        return cheap is None or cheap(state, p)
+
+    pool = [p for p in state.players
+            if p.own or ((floor is None or level(p) >= floor[p.is_gk]
+                          or ((p.age or 99) <= young and level(p) >= floor[p.is_gk] - young_margin))
+                         and wanted(p))]
+    if costly is not None:
+        pool = [p for p in pool if p.own or costly(state, p)]
+    if only is None:                             # every candidate is slot-scored: the 2,500 best by the mode's rating
+        own = [p for p in pool if p.own]
+        rest = [p for p in pool if not p.own]
+        pool = own + sorted(rest, key=lambda p: -level(p))[:2500]
+    all_rows = rank_targets(pool, form, max_age=int(max_age) if max_age is not None else None,
+                            max_value=num("max_value_m") * 1e6 if num("max_value_m") else None,
+                            sort=q.get("sort", "upgrade"), limit=10 ** 9, only_uids=only,
+                            retrain_max_age=young or None, mode=mode)
+    off = int(q.get("offset") or 0)
+    lim = len(all_rows) if q.get("limit") == "all" else min(int(q.get("limit") or 50), 500)   # "all": internal callers
+    rows = all_rows[off:off + lim]
+    for r in rows:
+        pos = slot_position(r["slot"])
+        r["meta_points"], r["upgrade_points"] = r["meta"], r["upgrade"]
+        r["meta"], r["upgrade"] = scale.rating(r["meta"], pos), scale.delta(r["upgrade"], pos)
+        if r.get("meta_per_100ca") is not None:
+            p = state.by_uid[r["uid"]]
+            r["meta_per_100ca"] = round(r["meta"] / p.ca * 100, 1) if p.ca else None
+        r["why"] = [(k, scale.delta(v, pos)) for k, v in r["why"]]
+    return {"total": len(all_rows), "rows": rows}
+
+
+def rated_xi(res: dict) -> dict:
+    """Best-XI scores in rating points; totals become the XI's average rating."""
+    for key in ("today", "fresh"):
+        xi = res[key]["xi"]
+        for e in xi:
+            pos = slot_position(e["slot"])
+            e["points"] = e["score"]
+            e["score"] = scale.rating(e["score"], pos)
+            for b in e["bench_options"]:
+                b["score"] = scale.rating(b["score"], pos)
+        res[key]["points"] = res[key]["total"]
+        res[key]["total"] = round(sum(e["score"] for e in xi) / len(xi), 1) if xi else None
+    return res
+
+
+def position_map(p: Player, peak_points: float, retrain_max_age: Optional[int] = None) -> dict:
+    """Every position: familiarity and his rating there now, today (match-day state) and at his peak.
+
+    Up to `retrain_max_age` his peak in a position he isn't accomplished in (< 15) counts as learned
+    (familiarity 18, after FM's one-off retraining cut, rca.learned_points); "learn" marks those."""
+    from .rca import after_cut, learned_points
+    home = meta(p)
+    today = matchday_adjustment(p) if (p.condition is not None or p.sharpness is not None) else None
+    young = retrain_max_age is not None and p.age is not None and p.age <= retrain_max_age
+    cut = after_cut(p) if young else None
+    out = {}
+    for pos in POSITIONS:
+        if (pos == "GK") != p.is_gk:
+            continue
+        prof = p.positions.get(pos, 1)
+        pen = proficiency_penalty(prof) + foot_penalty(p, pos)
+        shift = 0.0 if p.is_gk else meta(p, pos) - home
+        now = home + shift - pen
+        peak = peak_points + shift - pen
+        learn = young and prof < 15 and not p.is_gk
+        if learn:
+            peak = max(peak, peak_points + learned_points(p, pos, cut_player=cut) - home)
+        out[pos] = {"prof": prof, "now": scale.rating(now, pos),
+                    "today": scale.rating(now + today, pos) if today is not None else None,
+                    "peak": scale.rating(peak, pos), "learn": bool(learn)}
+    return out
+
+
+def talents_view(state: State) -> list[dict]:
+    """Every player of your club who hasn't reached his peak yet (academy, loans and squad alike), with his
+    depth-chart team if he has one. Peak: the index's peak in his natural positions; up to retrain_max_age
+    also the best slot of your formation he'd still have to learn (depth.peak_points)."""
+    from .depth import ROLES, peak_points
+    from .development import minutes_short
+    form = state.cfg.get("formation") or []
+    young = int(state.cfg.get("retrain_max_age") or 0)
+    where = {}
+    for t in state.depth()["teams"]:
+        for sl in t["slots"]:
+            for r in ROLES:
+                c = sl.get(r)
+                if c:
+                    where.setdefault(c["uid"], []).append(f"{t['label']} · {sl['slot']} {r}")
+    cache, out = {}, []
+    for p in state.own:
+        ix = state.ix(p)
+        now, peak, peak_pos = state.meta_now(p), ix.get("pk"), ix.get("pp")
+        learn_pos, learn_peak = None, None
+        if young and (p.age or 99) <= young and not p.is_gk:
+            for s_ in dict.fromkeys(form):
+                pos = slot_position(s_)
+                if pos == "GK" or p.prof(pos) >= 15:
+                    continue
+                k = peak_points(p, s_, cache)
+                v = scale.rating(k, pos)
+                if learn_peak is None or v > learn_peak:
+                    learn_pos, learn_peak = pos, v
+        best = max(x for x in (peak, learn_peak, now) if x is not None)
+        room = (p.ca_limit - p.ca) if (p.ca_limit is not None and p.ca is not None) else None
+        if (room is None or room <= 1) and best <= now + 0.5:
+            continue                                  # at his peak
+        out.append({"uid": p.uid, "name": p.name, "age": p.age, "ca": p.ca, "pa": p.pa, "cap": p.ca_limit,
+                    "room": room, "dev_ceiling": p.dev_ceiling, "now": now, "peak": peak, "peak_pos": peak_pos,
+                    "learn_pos": learn_pos, "learn_peak": learn_peak, "best_peak": best, "gain": round(best - now, 1),
+                    "positions": p.best_positions(15), "match_points_last": p.match_points_last,
+                    "youth_contract": p.first_pro_age is None, "loan_club": p.loan_club, "team": p.team,
+                    "depth": where.get(p.uid, []), "injured": p.injured, "advice": minutes_short(p)})
+    out.sort(key=lambda r: -(r["best_peak"] or 0))
+    return out
+
+
+def position_training_view(state: State) -> dict:
+    """Every player FM holds individual training for: his position/role training now and the app's proposal
+    (the slot retraining_overview marks worth learning, else his best natural position, keeping his role)."""
+    from . import roles as RL
+    ind = {int(k): v for k, v in (state.context.get("individual") or {}).items()}
+    retrain = {r["uid"]: r for r in retraining_overview(state) if r.get("worth")}
+    rows, missing = [], []
+    for p in state.players:
+        cur = (ind.get(p.uid) or {})
+        if p.uid not in ind or p.loan_club:
+            continue
+        pt = cur.get("position_training")
+        r = retrain.get(p.uid)
+        if r:
+            pos, why = r["target"], f"retraining worth it: {r.get('effect') or '+' + str(r.get('gain'))}"
+        else:
+            nat = p.best_positions(15)
+            pos = RL.CODE_POS.get((pt or {}).get("pos")) or (nat[0] if nat else None)
+            why = "keep his current training" if pt else "his best natural position"
+        if pos not in RL.ROLES:
+            continue
+        role, duty = RL.default_role(pos, pt)
+        row = {"uid": p.uid, "name": p.name, "age": p.age, "team": p.team, "positions": p.best_positions(15),
+               "current": (pt or {}).get("what"), "pos": pos, "role": role, "duty": duty, "why": why,
+               "proposal": RL.describe(pos, role, duty), "has_slot": bool(pt),
+               "same": bool(pt) and RL.describe(pos, role, duty) == pt.get("what")}
+        (rows if pt else missing).append(row)
+    rows.sort(key=lambda r: (r["same"], r["team"] or "", r["name"]))
+    return {"rows": rows, "missing": missing, "roles": RL.ROLES,
+            "duties": {r: RL.duties(r) for rs in RL.ROLES.values() for r in rs}}
+
+
+
+
+def selection_plan(state: State, kind: str, apply: bool) -> dict:
+    """Plan (and with apply write) the saved FM selection of the B team / U18 for development (minutes.py)."""
+    from . import minutes
+    from .memory import writer
+    name = settings.name(state.cfg, f"selection_{kind}")
+    live = writer.selection_context(kind, name)
+    if not live["selection"]:
+        return {"error": f"no saved selection {name!r} for {live['team_name'] or kind} (has: "
+                         f"{', '.join(live['available']) or 'none'}) — save one under that name in FM's tactics screen"}
+    row_of = dict(live["squad"])
+    uid_of = {r: u for u, r in live["squad"]}
+    starters = [state.by_uid.get(uid_of.get(i)) for i in live["selection"]["ids"][:11]]
+    layout = minutes.slot_layout(state.cfg["formation"], starters)
+    # pool: FM's squad of that team; the depth chart's players of the team (starters, backups) come first
+    from .depth import ROLES
+    chart_team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
+    planned = {c["uid"] for sl in (chart_team or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
+    pool = [state.by_uid[u] for u, _ in live["squad"] if u in state.by_uid]   # everyone FM lets play there
+    if kind == "b":       # first-team starters/backups don't block Liefering, unless they are big talents themselves
+        first = next((t for t in state.depth()["teams"] if t["key"] == "first"), None)
+        in_first = {c["uid"] for sl in (first or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
+        big = {t["uid"] for t in talents_view(state) if (t.get("gain") or 0) >= settings.threshold(state.cfg, "big_talent_gain")}
+        pool = [p for p in pool if p.uid not in in_first or p.uid in big]
+    rooms = {}
+    for p in pool:
+        pk = state.ix(p).get("pk")
+        rooms[p.uid] = (float(pk) - state.meta_now(p)) if pk is not None else 0.0
+    from . import roles as RL
+    retrain = {}                  # players training a position they don't play yet (familiarity < 15) play there
+    for u, v in (state.context.get("individual") or {}).items():
+        pt = (v or {}).get("position_training") or {}
+        pos = RL.CODE_POS.get(pt.get("pos"))
+        p = state.by_uid.get(int(u))
+        if p and pos and p.prof(pos) < 15 and kind != "first":     # the first team plays for results
+            retrain[p.uid] = pos
+    res = minutes.plan(kind, layout, pool, rooms, planned=planned, retrain=retrain)
+    out = {"team": live["team_name"] or kind, "selection": name, "rows": res["rows"]}
+    if apply:
+        ids = [row_of[u] if u is not None else -1 for u in res["uids"]]
+        out["result"] = writer.set_selection(live["team_row"], name, ids)
+    return out
+
+
+def retraining_overview(state: State) -> list[dict]:
+    """Your players: the best slot of your formation each could learn, his rating there once learned (after
+    FM's one-off cut, T11) now and at his peak, and what it changes in his team of the depth chart."""
+    from .depth import ROLES, peak_points
+    from .development import _learn_matches
+    from .rca import after_cut, learned_points
+    form = state.cfg.get("formation") or []
+    chart = state.depth()
+    where, cells = {}, {}
+    for t in chart["teams"]:
+        for sl in t["slots"]:
+            for r in ROLES:
+                c = sl.get(r)
+                if c:
+                    where[c["uid"]] = (t, sl["slot"], r)
+            cells[(t["key"], sl["slot"])] = sl              # one cell per slot code is enough here
+    cache, out = {}, []
+    for p in state.own:
+        if p.uid not in where:
+            continue
+        team, cur_slot, role = where[p.uid]
+        cut = after_cut(p)
+        best_now = max((scale.rating(slot_score(p, s_, matchday=False), slot_position(s_)) for s_ in form
+                        if p.prof(s_) >= 15 and (slot_position(s_) == "GK") == p.is_gk), default=state.meta_now(p))
+        best = None
+        for s_ in dict.fromkeys(form):
+            pos = slot_position(s_)
+            if p.prof(pos) >= 15 or (pos == "GK") != p.is_gk:
+                continue
+            now = scale.rating(learned_points(p, s_, cut_player=cut), pos)
+            peak = scale.rating(peak_points(p, s_, cache), pos)
+            cell = cells.get((team["key"], s_)) or {}
+            starter, backup = cell.get("start"), cell.get("backup")
+            effect = None
+            if slot_position(cur_slot) == pos:
+                effect = f"already planned here ({role})"
+            elif starter and starter["uid"] != p.uid and now > (starter.get("now") or 0):
+                effect = f"would start over {starter['name']}"
+            elif backup and backup["uid"] != p.uid and now > (backup.get("now") or 0):
+                effect = f"would be backup over {backup['name']}"
+            row = {"target": pos, "now": now, "peak": peak, "gain": round(now - best_now, 1), "effect": effect,
+                   "starter": starter and starter["name"], "starter_now": starter and starter.get("now")}
+            key = (effect is not None, row["gain"])
+            if best is None or key > best[0]:
+                best = (key, row)
+        if best is None:
+            continue
+        row = best[1]
+        worth = (row["effect"] is not None and not row["effect"].startswith("already")) or row["gain"] >= 2.0
+        out.append({"uid": p.uid, "name": p.name, "age": p.age, "team": team["label"], "slot": cur_slot,
+                    "role": role, "rating": round(best_now, 1), **row, "worth": worth,
+                    "learn_matches": _learn_matches(p.growth_age or 25)})
+    out.sort(key=lambda r: (not r["worth"], -(r["gain"] or 0)))
+    return out
+
+
+def any_xi(state: State, q: dict, form: list[str]) -> dict:
+    """Best XI (fresh, no match-day state) from another club or the whole database (filters: age, nation)."""
+    num = lambda k: float(q[k]) if q.get(k) not in (None, "") else None
+    max_age, min_age = num("max_age"), num("min_age")
+    nation = (q.get("nation") or "").casefold() or None
+    club = (q.get("club") or "").strip()
+    pool = []
+    for p in state.players:
+        if club:
+            if club.isdigit():
+                if p.club_id != int(club):
+                    continue
+            elif club.casefold() not in (p.club or "").casefold():
+                continue
+        if max_age is not None and (p.age is None or p.age > max_age):
+            continue
+        if min_age is not None and (p.age is None or p.age < min_age):
+            continue
+        if nation and nation not in ((p.nation or "").casefold(), (p.second_nation or "").casefold()):
+            continue
+        if q.get("own") != "1" and p.own and not club:
+            continue
+        pool.append(p)
+    if len(pool) > 1500:                         # whole database: strongest overall + strongest per slot
+        keep = {p.uid: p for p in sorted(pool, key=lambda p: -state.meta_now(p))[:1000]}
+        for slot in set(form):
+            pos = slot_position(slot)
+            nat = [p for p in pool if p.positions.get(pos, 0) >= R.NATURAL_THRESHOLD]
+            keep.update({p.uid: p for p in sorted(nat, key=lambda p: -state.meta_now(p))[:120]})
+        pool = list(keep.values())
+    res = best_xi(pool, form, matchday=False)
+    for e in res["xi"]:
+        x = state.by_uid[e["uid"]]
+        e.update({"score": scale.rating(e["score"], slot_position(e["slot"])), "club": x.club, "age": x.age,
+                  "nation": x.nation})
+        for b in e["bench_options"]:
+            b["score"] = scale.rating(b["score"], slot_position(e["slot"]))
+    res["average"] = round(sum(e["score"] for e in res["xi"]) / len(res["xi"]), 1)
+    res["candidates"] = len(pool)
+    return res
+
+
+def rated_plan(rows: list[dict], by_uid: dict) -> list[dict]:
+    """Development plan in rating points (each player on his own position's scale)."""
+    for r in rows:
+        p = by_uid.get(r["uid"])
+        pos = scale.home_position(p) if p else "DC"
+        r["meta"] = scale.rating(r["meta"], pos)
+        for s in r.get("schemes", []):
+            s["peak_meta"] = scale.rating(s["peak_meta"], pos)
+        for x in r.get("projection", []):
+            x["meta"] = scale.rating(x["meta"], pos)
+        for t in r.get("training_top", []):
+            t["meta_gain"] = scale.delta(t["meta_gain"], pos)
+    return rows
+
+
+# ---- HTTP ----------------------------------------------------------------------------------------
+def make_handler(state: State):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj, default=str).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _static(self, rel: str) -> bool:
+            path = (WEB / rel).resolve()
+            if WEB.resolve() not in path.parents or not path.is_file():
+                return False
+            body = path.read_bytes()
+            ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            if path.suffix == ".js":
+                ctype = "text/javascript"
+            self.send_response(200)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def _allowed(self, api: bool) -> bool:
+            """Only this machine's own UI may talk to the server: the Host header must name the loopback address
+            (blocks DNS rebinding) and API calls must carry the X-FMC header, which a foreign web page can't send
+            without a CORS preflight this server never grants (blocks cross-site requests that would otherwise
+            trigger dumps, config changes or writes into FM)."""
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost"):
+                return False
+            return not api or self.headers.get("X-FMC") == "1"
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if not self._allowed(u.path.startswith("/api/")):
+                return self._json({"error": "forbidden"}, 403)
+            try:
+                if not u.path.startswith("/api/"):
+                    rel = u.path.lstrip("/") or "index.html"
+                    if self._static(rel) or self._static("index.html"):
+                        return
+                    return self._json({"error": "not found"}, 404)
+                form = state.cfg["formation"]
+                p = u.path[5:]
+                if p == "status":
+                    return self._json({
+                        "game_date": state.game_date, "players": len(state.players),
+                        "club": state.context.get("club"), "club_id": state.context.get("club_id"),
+                        "manager": state.context.get("manager"),
+                        "finances": state.context.get("finances") or {},
+                        "shortlists": list((state.context.get("shortlists") or {}).keys()),
+                        "own": len(state.own), "first_team": len(state.first_team),
+                        "config": state.cfg, "alerts": analysis.alert_settings(state.cfg),
+                        "formations": FORMATIONS, "training": TEAM_TRAINING,
+                        "positions": POSITIONS,
+                        "sources": R.CONFIDENCE_NOTE, "live": state.live, "unseen": unseen_counts(state),
+                        "experiments": EXPERIMENTS,
+                        "indexed": bool(state.index), "loaded_at": state.loaded_at})
+                if p == "squad":
+                    rows = [row(state, x, extra=True) for x in state.scoped(q.get("scope"))]
+                    return self._json(sorted(rows, key=lambda r: -r["meta"]))
+                if p == "depth":
+                    return self._json(state.depth())
+                if p == "depth/candidates":
+                    return self._json(depth.candidates(state.own, form, int(q["index"]), q.get("role", "start"),
+                                                       state.depth(), team=q.get("team", "first")))
+                if p == "xi":
+                    nf = next_fixture(state.context, state.game_date)
+                    if q.get("big") in (None, "auto"):
+                        rep = nf.get("big_match_rep") if nf else None
+                    else:
+                        rep = float(q["big"]) if q.get("big") else None
+                    res = rated_xi(rotation_report(state.first_team, form, rep))
+                    res["next_fixture"] = nf
+                    res["big_match_rep"] = rep
+                    res["away_on_loan"] = [x.name for x in state.first_team if x.loan_club]
+                    return self._json(res)
+                if p == "talents":
+                    return self._json(talents_view(state))
+                if p == "squadplan":
+                    from . import squadplan
+                    return self._json(squadplan.plan(state, talents_view(state)))
+                if p == "metaweights":
+                    from .model import weight_table
+                    return self._json({"fit": weight_table(), "user": state.cfg.get("meta_weights") or {}})
+                if p == "writelog":                           # the last writes into FM (memory/writer.py log)
+                    path = store.DATA / "write_log.jsonl"
+                    lines = path.read_text(encoding="utf-8").splitlines()[-300:] if path.exists() else []
+                    return self._json([json.loads(x) for x in reversed(lines) if x.strip()])
+                if p == "build":
+                    return self._json(gamefiles.fm_build(gamefiles.find_install(state.cfg)) or {})
+                if p == "positiontraining":
+                    return self._json(position_training_view(state))
+                if p == "friendlies":
+                    return self._json(friendlies_view(state))
+                if p == "retraining":
+                    return self._json(retraining_overview(state))
+                if p == "xi/any":
+                    return self._json(any_xi(state, q, form))
+                if p == "season":
+                    return self._json({"context": {k: state.context.get(k) for k in
+                                                   ("manager", "club", "finances", "problems", "game_date")},
+                                       "next_fixture": next_fixture(state.context, state.game_date),
+                                       "fixtures": state.context.get("fixtures") or [],
+                                       "week": week_summary(state.context),
+                                       "training_check": training_check(state.players, state.context),
+                                       "training": TEAM_TRAINING, **season_files(state)})
+                if p == "training/sessions":
+                    g = game_files(state)
+                    t = g.pop("training") or {}
+                    return self._json({**g, "sessions": list((t.get("sessions") or {}).values()),
+                                       "mtime": t.get("mtime"), "source": t.get("source")})
+                if p == "players":
+                    return self._json(search_players(state, q))
+                if p == "fields":
+                    return self._json([f.public() for f in fields.FIELDS.values()])
+                if p == "targets":
+                    return self._json(transfer_targets(state, q))
+                if p == "development":
+                    return self._json(rated_plan(plan(state.scoped(q.get("scope")), form), state.by_uid))
+                if p == "clubs":
+                    stats = state.club_stats()
+                    text = (q.get("q") or "").casefold()
+                    nation = (q.get("nation") or "").casefold()
+                    rows = []
+                    for cid, c in state.clubs.items():
+                        if text and text not in (c.get("name") or "").casefold():
+                            continue
+                        if nation and nation != (c.get("nation") or "").casefold():
+                            continue
+                        s = stats.get(cid)
+                        if not s:
+                            continue
+                        rows.append({**c, **s})
+                    key = q.get("sort") or "top11_meta"
+                    rows.sort(key=lambda r: (r.get(key) is None, -(r.get(key) or 0)
+                                             if key != "name" else r.get("name") or ""))
+                    off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 100), 500)
+                    return self._json({"total": len(rows), "rows": rows[off:off + lim]})
+                if p == "club":
+                    cid = int(q["id"])
+                    ps = [x for x in state.players if x.club_id == cid]
+                    return self._json({"club": state.clubs.get(cid), "stats": state.club_stats().get(cid),
+                                       "players": sorted((row(state, x) for x in ps), key=lambda r: -r["meta"])})
+                if p == "player":
+                    x = state.by_uid[int(q["uid"])]
+                    games = float(q["games"]) if q.get("games") else 3.0
+                    peak_exact = POT.exact_peak(x) if (x.ca_limit or 0) > (x.ca or 0) else meta(x)
+                    hist = store.history(x.uid)
+                    home, rating_now = scale.player_rating(x)
+                    proj = project_best(x, games, int(q.get("seasons", 5)))
+                    for r_ in proj["rows"]:
+                        r_["meta"] = scale.rating(r_["meta"], home)
+                    training = public(rank_training(x, 8))
+                    for t in training:
+                        t["meta_gain"] = scale.delta(t["meta_gain"], home)
+                    retrain = retrain_options(x, form)
+                    for t in retrain:
+                        for k in ("meta_now", "home_after"):
+                            if t.get(k) is not None:
+                                t[k] = scale.rating(t[k], home)
+                        for k in ("target_now", "target_after"):
+                            if t.get(k) is not None:
+                                t[k] = scale.rating(t[k], t["target"])
+                    return self._json({"player": x.to_dict(), "row": row(state, x, extra=True),
+                                       "meta": rating_now, "meta_points": round(meta(x), 2),
+                                       "home_position": home, "per_point": round(scale.per_point(home), 3),
+                                       "why": [(k, scale.delta(v, home)) for k, v in explain(x, 10)],
+                                       "flags": flags(x) + [f for f in ceiling.flags(x, hist) if f not in flags(x)],
+                                       "ceiling": ceiling.summary(x, state.home_facilities, hist),
+                                       "history": hist, "minutes_advice": minutes_advice(x),
+                                       "reachable_ca": round(POT.reachable_ca(x), 1),
+                                       "peak_by_position": POT.by_position(x, peak_exact),
+                                       "position_map": position_map(x, peak_exact, state.cfg.get("retrain_max_age")),
+                                       "fields": fields.values(state, x, [k for k in fields.FIELDS if not k.startswith("rating_")]),
+                                       "rca": rca(x), "retrain": retrain, "training": training,
+                                       "projection": proj, "club": state.clubs.get(x.club_id)})
+                if p == "inbox":
+                    return self._json(inbox_view(state))
+                if p == "peaks":
+                    return self._json(peak_distribution(state))
+                if p == "run":
+                    mod = q.get("mod", "")
+                    if not re.fullmatch(r"[a-z_0-9]+", mod):
+                        return self._json({"error": "bad module"}, 400)
+                    return self._json({"output": _run_module(f"fmcompanion.memory.{mod}")})
+                if p == "engine":
+                    return self._json(state.engine)
+                if p == "lab":
+                    from . import lab
+                    prog = lab.root() / "progress.json"
+                    stamp = prog.stat().st_mtime if prog.exists() else None
+                    if state.lab_cache.get("stamp") != stamp or "report" not in state.lab_cache:
+                        state.lab_cache = {"stamp": stamp, "report": lab.report()}   # re-read CSVs only on progress
+                    return self._json({
+                        "progress": json.loads(prog.read_text(encoding="utf-8")) if prog.exists() else None,
+                        "report": state.lab_cache["report"],
+                        "blocks": [{"key": b.key, "title": b.title, "reference": b.reference,
+                                    "arms": [a.name for a in b.arms]} for b in lab.blocks()],
+                        "opponents": list(lab.opponents())})
+                self._json({"error": "not found"}, 404)
+            except Exception as e:  # pragma: no cover
+                self._json({"error": str(e), "trace": traceback.format_exc()}, 500)
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            if not self._allowed(True):
+                return self._json({"error": "forbidden"}, 403)
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            try:
+                if u.path == "/api/config":
+                    for k, v in body.items():
+                        if k in CONFIG_KEYS:
+                            state.cfg[k] = settings.deep_merge(state.cfg.get(k) or {}, v)                                 if isinstance(v, dict) and isinstance(state.cfg.get(k), dict) and k not in ("depth", "meta_weights", "filter_presets") else v
+                    store.save_config(state.cfg)
+                    if "meta_weights" in body:
+                        from .model import reload_user_weights
+                        reload_user_weights()
+                    state.reload()
+                    return self._json(state.cfg)
+                if u.path in ("/api/engine/xi", "/api/engine/transfer"):
+                    if state.engine.get("status") == "running":
+                        return self._json({"error": "an engine job is already running"}, 409)
+                    kind = u.path.rsplit("/", 1)[1]
+                    state.engine = {"status": "running", "kind": kind}
+                    threading.Thread(target=run_engine_job, args=(state, kind, body), daemon=True).start()
+                    return self._json(state.engine)
+                if u.path == "/api/dump":
+                    # fresh interpreter, so code updates apply without restarting the server
+                    out = run_dump(state)
+                    return self._json({"output": out, "players": len(state.players)})
+                if u.path == "/api/analyze":
+                    out = _run_module("fmcompanion.cli", "analyze")
+                    state.reload()
+                    return self._json({"output": out})
+                if u.path == "/api/depth/pin":                 # {uid, team, slot, role} | {uid, team: null} | {uid, unpin}
+                    pins = dict((state.cfg.get("depth") or {}).get("pins") or {})
+                    uid = str(int(body["uid"]))
+                    if body.get("unpin"):
+                        if body.get("team") == "b" and uid + "@b" in pins:
+                            pins.pop(uid + "@b")
+                        else:
+                            pins.pop(uid, None)
+                    elif body.get("team"):
+                        cell = (body["team"], int(body["slot"]), body["role"])
+                        pins = {k: v for k, v in pins.items()
+                                if (v.get("team"), v.get("slot"), v.get("role")) != cell}
+                        # a first-team second backup also playing for Liefering keeps his first-team cell
+                        b2 = next(((i, sl) for t in state.depth()["teams"] if t["key"] == "first"
+                                   for i, sl in enumerate(t["slots"])
+                                   if sl.get("backup2") and str(sl["backup2"]["uid"]) == uid), None)
+                        if cell[0] == "b" and b2 is not None:
+                            pins[uid] = {"team": "first", "slot": b2[0], "role": "backup2"}
+                            pins[uid + "@b"] = {"team": "b", "slot": cell[1], "role": cell[2]}
+                        else:
+                            pins.pop(uid + "@b", None)
+                            pins[uid] = {"team": cell[0], "slot": cell[1], "role": cell[2]}
+                    else:
+                        pins.pop(uid + "@b", None)
+                        pins[uid] = {"team": None}
+                    state.cfg["depth"] = {**(state.cfg.get("depth") or {}), "pins": pins}
+                    store.save_config(state.cfg)
+                    state.invalidate_depth()
+                    return self._json(state.depth())
+                if u.path == "/api/depth/reset":
+                    state.cfg["depth"] = {**(state.cfg.get("depth") or {}), "pins": {}}
+                    store.save_config(state.cfg)
+                    state.invalidate_depth()
+                    return self._json(state.depth())
+                if u.path == "/api/write/focus":                # body {apply: bool}: preview, or write into FM
+                    from .memory import writer
+                    changes = writer.focus_changes(training_check(state.players, state.context))
+                    if not body.get("apply"):
+                        return self._json({"changes": changes})
+                    res = writer.apply_focus(changes)
+                    ind = state.context.setdefault("individual", {})
+                    for r in res:
+                        if r["ok"]:
+                            ind.setdefault(str(r["uid"]), {})["focus"] = r["to"]   # snapshot keys are strings
+                    return self._json({"results": res})
+                if u.path == "/api/write/shortlists":           # body {apply: bool}
+                    from . import squadplan
+                    from .memory import writer
+                    plan = squadplan.shortlist_plan(state, lambda q: transfer_targets(state, q))
+                    if not body.get("apply"):
+                        return self._json(plan)
+                    res = []
+                    for key, lst in plan["lists"].items():
+                        try:
+                            res.append(writer.shortlist_set(lst["name"], [r["uid"] for r in lst["players"]]))
+                        except writer.WriteError as e:
+                            res.append({"name": lst["name"], "error": str(e)})
+                    return self._json({"results": res})
+                if u.path == "/api/write/positiontraining":    # body {uid, pos, role, duty}
+                    from . import roles as RL
+                    from .memory import writer
+                    key = RL.pack_key(RL.POS_CODE[body["pos"]], RL.ROLE_CODE[body["role"]], RL.DUTY_CODE[body["duty"]])
+                    res = writer.set_position_training([{"uid": int(body["uid"]), "key": key}])[0]
+                    if res["ok"]:
+                        ent = state.context.setdefault("individual", {}).setdefault(str(body["uid"]), {})
+                        ent["position_training"] = {"key": key, "what": RL.describe(body["pos"], body["role"], body["duty"]),
+                                                    "pos": RL.POS_CODE[body["pos"]], "role": RL.ROLE_CODE[body["role"]],
+                                                    "duty": RL.DUTY_CODE[body["duty"]]}
+                    return self._json(res)
+                if u.path == "/api/write/selection":           # body {team: "b"|"u18", apply: bool}
+                    return self._json(selection_plan(state, body.get("team", "b"), bool(body.get("apply"))))
+                if u.path == "/api/write/schedules":           # body {apply: bool}
+                    return self._json(schedule_plan(state, bool(body.get("apply"))))
+                if u.path == "/api/write/listing":             # body {apply: bool}: sell -> transfer list, loan -> loan list
+                    from .memory import writer
+                    changes = listing_changes(state)
+                    if not body.get("apply"):
+                        return self._json({"changes": changes})
+                    return self._json({"results": writer.set_listing(changes)})
+                if u.path == "/api/quit":                      # desktop app: "stop" shortcut
+                    threading.Thread(target=state.quit, daemon=True).start()
+                    return self._json({"ok": True})
+                if u.path == "/api/seen":
+                    mark_seen(body)
+                    return self._json({"ok": True, "unseen": unseen_counts(state)})
+                self._json({"error": "not found"}, 404)
+            except Exception as e:
+                self._json({"error": str(e)}, 500)
+    return H
+
+
+def serve(port: int = 8770, poll: bool = True) -> None:
+    state = State()
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(state))
+    state.quit = srv.shutdown
+    stop = threading.Event()
+    if poll:
+        threading.Thread(target=poll_game, args=(state, stop), daemon=True).start()
+    print(f"FM24 Companion on http://127.0.0.1:{port}  ({len(state.players)} players loaded)")
+    try:
+        srv.serve_forever()
+    finally:
+        stop.set()

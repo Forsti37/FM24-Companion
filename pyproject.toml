@@ -1,0 +1,25 @@
+[project]
+name = "fm24-companion"
+version = "0.9.0"
+description = "FM24 companion: reads the running game's memory and applies FM-Arena research to buying, development and team selection"
+requires-python = ">=3.14"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+fmc = "fmcompanion.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fmcompanion*"]
+
+[tool.setuptools.package-data]
+fmcompanion = ["web/*.html", "web/*.css", "web/js/*.js", "web/js/pages/*.js", "web/vendor/*.js", "data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
