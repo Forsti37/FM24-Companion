@@ -14,6 +14,7 @@ DEFAULTS: dict = {
     "thresholds": {
         "loan_min_age": 18, "loan_max_age": 22,       # loan candidates: growing players without a place in your teams
         "expiring_months": 12,                        # bargains: contracts ending within this many months
+        "bargain_budget_pct": 25,                     # bargains: price at most this % of your transfer budget
         "renew_months": 18,                           # contracts page: renewals due within this many months
         "big_talent_gain": 8.0,                       # a first-team player this far below his peak may play for the B team
         "friendlies_per_week": 2,                     # friendly planner: at most this many a week

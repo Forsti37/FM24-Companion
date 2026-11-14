@@ -79,12 +79,16 @@ export const rcls = (v) => (v == null ? "" : v >= 80 ? "a4" : v >= 70 ? "a3" : v
 export const MetaV = ({ v }) => html`<span class="meta-v av ${rcls(v)}">${f1(v)}</span>`;
 export const Delta = ({ v }) => html`<span class="meta-v ${cls(v)}">${v == null ? "–" : (v > 0 ? "+" : "") + (+v).toFixed(1)}</span>`;
 
+// Clubs interested in him (FM's own list, also before any bid): a tag with the names on hover.
+export const Interest = ({ p }) => (p.interest && p.interest.length
+  ? html` <span class="tag amber" title=${"Interested: " + p.interest.join(", ")}>${p.interest.length} club${p.interest.length === 1 ? "" : "s"} interested</span>` : null);
 export function Tags({ p }) {
   return html`${p.loan_club ? html`<span class="tag blue" title="Loaned out">→ ${p.loan_club}</span>` : null}
     ${p.injury_until ? html`<span class="tag red" title="Injured in FM">injured → ${p.injury_until}</span>`
       : p.injured ? html`<span class="tag red">unavailable</span>` : null}
     ${p.team && p.team !== "First team" && p.team !== "On loan" && p.own ? html`<span class="tag">${p.team}</span>` : null}
     ${p.late_bloomer ? html`<span class="tag green">late bloomer</span>` : null}
+    <${Interest} p=${p}/>
     ${p.readiness_fresh === false && p.condition == null ? html`<span class="tag amber" title="FM last refreshed fitness on ${p.readiness_updated || "?"}">fitness stale</span>` : null}`;
 }
 export const Nat = ({ p }) => html`<span>${p.nation || "–"}${p.second_nation ? html`<span class="mute"> / ${p.second_nation}</span>` : null}</span>`;

@@ -34,16 +34,16 @@ def rank_targets(players: list[Player], formation: list[str], *, max_age: Option
     cache: dict = {}
     own = [p for p in players if p.first_team and p.available]
     base = slot_baselines(own, formation) if len(own) >= len(formation) else {}
-    rows = []
-    for p in players:
+
+    def evaluate(p):
         if p.own or p.injured:
-            continue
+            return None
         if only_uids is not None and p.uid not in only_uids:
-            continue
+            return None
         if max_age is not None and p.age is not None and p.age > max_age:
-            continue
+            return None
         if max_value is not None and p.value is not None and p.value > max_value:
-            continue
+            return None
         best = None
         young = retrain_max_age is not None and p.age is not None and p.age <= retrain_max_age
         cut = after_cut(p) if young else None
@@ -72,10 +72,10 @@ def rank_targets(players: list[Player], formation: list[str], *, max_age: Option
             if best is None or up > best[2]:
                 best = (pos, s, up, learn)
         if best is None:
-            continue
+            return None
         pos, score, upgrade, learn = best
         value_m = (p.value or 0) / 1e6
-        rows.append({
+        return {
             "uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": pos,
             "meta": round(score, 2), "upgrade": round(upgrade, 2), "mode": mode,
             "value_m": round(value_m, 2) if p.value is not None else None,
@@ -86,7 +86,9 @@ def rank_targets(players: list[Player], formation: list[str], *, max_age: Option
             "why": explain(p, 4), "flags": flags(p),
             "retrain": slot_position(pos) if learn else None,
             "learn_matches": _learn_matches(p.growth_age or 25) if learn else None,
-        })
+        }
+
+    rows = [r for r in map(evaluate, players) if r is not None]
     keyf = {
         "upgrade": lambda r: r["upgrade"],
         "value": lambda r: r["upgrade_per_m"] or -1e9,
@@ -94,4 +96,18 @@ def rank_targets(players: list[Player], formation: list[str], *, max_age: Option
         "efficiency": lambda r: r["meta_per_100ca"] or -1e9,
     }[sort]
     rows.sort(key=keyf, reverse=True)
+    if mode == "peak" and rows:
+        # The fast one-row peak can be off by ~1.5 points (keepers most): re-rank the leaders with the month-by-month
+        # projection (potential.exact_peak, ~3 ms each) so the list you buy from uses the same peak as your squad.
+        from . import potential as POT
+        by_uid = {p.uid: p for p in players}
+        top = rows[:min(max(4 * limit, 200), 800)]
+        for r in top:
+            p = by_uid[r["uid"]]
+            if (p.ca_limit or 0) > (p.ca or 0):
+                cache[p.uid] = max(cache.get(p.uid, POT.fast_peak(p)), POT.exact_peak(p))
+        refined = {r["uid"]: evaluate(by_uid[r["uid"]]) for r in top}
+        rows = [refined[r["uid"]] if r["uid"] in refined else r for r in rows]
+        rows = [r for r in rows if r is not None]
+        rows.sort(key=keyf, reverse=True)
     return rows[:limit]

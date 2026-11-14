@@ -82,6 +82,8 @@ class Player:
     status_flags: Optional[int] = None
     release_clause_foreign: Optional[int] = None  # GBP, release clause for foreign clubs (type 1)
     team: Optional[str] = None             # own club only: "First team", academy/reserve name, "On loan"
+    interest: list = field(default_factory=list)   # club ids interested in him (Player+0x350, docs/re/club-targets.md)
+    fm_teams: list = field(default_factory=list)   # FM squads he is in: "first", academy name, "b" (B team)
 
     @property
     def ca_limit(self) -> Optional[int]:

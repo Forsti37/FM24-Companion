@@ -58,11 +58,13 @@ export function Inbox({ query }) {
   return html`${filters}
     <div class="row" style="margin-bottom:6px">
       <label class="f">Between reads<select value=${bi} onChange=${(e) => setBi(+e.target.value)}>${batches.map((x, i) => html`<option value=${i}>
-        ${date(x.from)} → ${date(x.to)} (${["new", "transfers", "ca_jumps"].reduce((n, k) => n + x[k].filter((r) => !r.seen).length, 0)} unseen)</option>`)}</select></label>
+        ${date(x.from)} → ${date(x.to)} (${["new", "transfers", "ca_jumps", "interest"].reduce((n, k) => n + (x[k] || []).filter((r) => !r.seen).length, 0)} unseen)</option>`)}</select></label>
       <div class="grow"></div>
       <button class="btn sm" onClick=${() => seen({ batch: b.to, all: true })}>Mark this read seen</button>
       <button class="btn sm" onClick=${() => seen({ all: true })}>Mark everything seen</button>
     </div>
+    ${b.interest && b.interest.length ? html`<${Section} title="New club interest in your players" rows=${b.interest} onSeen=${onSeen} minPeak="" unseenOnly=${unseenOnly}
+      extra=${[{ k: "new_clubs", t: "Newly interested", nosort: true }]}/>` : null}
     <${Section} title="New players" rows=${b.new} extra=${[]} onSeen=${onSeen} minPeak=${minPeak} unseenOnly=${unseenOnly}/>
     <${Section} title="Transfers" rows=${b.transfers} onSeen=${onSeen} minPeak=${minPeak} unseenOnly=${unseenOnly}
       extra=${[{ k: "from_club", t: "From" }, { k: "to_club", t: "To" }]}/>

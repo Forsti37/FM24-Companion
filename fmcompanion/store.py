@@ -237,11 +237,15 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
     squad = set(ctx.get("squad_uids") or [])
     club_id = ctx.get("club_id")
     team_of = {}
+    fm_teams: dict = {}                                     # uid -> every FM squad he's in (first team, academy, B team)
     for t in ctx.get("teams") or []:
-        if t.get("name"):                                   # the first team has no name of its own
+        for u in t.get("uids") or []:
+            fm_teams.setdefault(u, []).append("b" if t.get("b_team") else (t.get("name") or "first"))
+        if t.get("name") and not t.get("b_team"):           # the first team has no name of its own
             for u in t.get("uids") or []:
                 team_of[u] = t["name"]
     unavailable = set(cfg.get("unavailable") or [])
+    club_by_row = {c["row"]: c["id"] for c in clubs or [] if c.get("row") is not None and c.get("id") is not None}
     out = []
     for r in records:
         p = Player.from_dict(r)
@@ -261,6 +265,8 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
             p.injury_until = None                 # healed by the snapshot's date
         # older dumps stored injured from a wrong offset: only injury_until and your marks count
         p.injured = p.uid in unavailable or p.injury_until is not None
+        p.fm_teams = fm_teams.get(p.uid, [])
+        p.interest = [club_by_row[x] for x in r.get("interest_rows") or [] if x in club_by_row]
         if p.own:
             # FM's squad list still contains players it has loaned out; the UI hides them
             p.team = ("On loan" if p.loan_club else "First team" if p.first_team

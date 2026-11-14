@@ -1,4 +1,4 @@
-import { html, useState, useApi, Table, Loading, Err, MetaV, money, date, go } from "../lib.js";
+import { html, useState, useApi, Interest, Table, Loading, Err, MetaV, money, date, go } from "../lib.js";
 
 function ListInFM() {
   const [st, setSt] = useState(null);
@@ -12,7 +12,7 @@ function ListInFM() {
   return html`<div class="small pos">${st.results.filter((r) => r.ok).length} listed${st.results.some((r) => !r.ok) ? html`, <span class="neg">${st.results.filter((r) => !r.ok).length} failed</span>` : ""}</div>`;
 }
 
-const name = (r) => html`${r.name}${r.loan_club ? html` <span class="tag" title=${"on loan at " + r.loan_club}>loan</span>` : null}${r.injured ? html` <span class="tag neg">inj</span>` : null}${r.youth_contract ? html` <span class="tag">youth</span>` : null}`;
+const name = (r) => html`${r.name}${r.loan_club ? html` <span class="tag" title=${"on loan at " + r.loan_club}>loan</span>` : null}${r.injured ? html` <span class="tag neg">inj</span>` : null}${r.youth_contract ? html` <span class="tag">youth</span>` : null}<${Interest} p=${r}/>`;
 const base = [
   { k: "name", t: "Player", cls: "name", f: name },
   { k: "age", t: "Age", num: true },
@@ -78,4 +78,29 @@ export function Renew() {
       <${Table} cols=${loanCols} rows=${data.loans} sort=${{ k: "match_points_last", dir: "asc" }} onRow=${(r) => go("/player/" + r.uid)}/>
       <p class="note">On loan, growth still to come, under 125 match points last development month (full growth needs 125, ~5 full games).
         Early in a season many leagues haven't started; judge from two months. Recall them yourself in FM.</p></div>`;
+}
+
+// Who sits in the wrong FM squad compared with the depth chart (squadplan.squad_moves).
+export function Moves() {
+  const { data, error, loading } = useApi("squadmoves");
+  if (loading && !data) return html`<${Loading}/>`;
+  if (error) return html`<${Err} e=${error}/>`;
+  const cols = [
+    { k: "name", t: "Player", cls: "name", f: name },
+    { k: "age", t: "Age", num: true },
+    { k: "positions", t: "Pos", nosort: true, f: (r) => html`<span class="small mute">${r.positions.join(" ")}</span>` },
+    { k: "now", t: "Now", num: true, f: (r) => html`<${MetaV} v=${r.now}/>` },
+    { k: "fm", t: "In FM", nosort: true, f: (r) => html`<span class="small">${r.fm}</span>` },
+    { k: "plan", t: "Depth chart", nosort: true, f: (r) => html`<span class="small mute">${r.plan.join(" · ") || "–"}</span>` },
+    { k: "action", t: "To do", nosort: true, f: (r) => html`<b class="small">${r.action}</b>` },
+  ];
+  return html`
+    ${data.have_b ? null : html`<p class="warn small">No B-team squad in the last read: read FM again (the B team's squad is read since this version).</p>`}
+    <div class="card" style="margin-bottom:14px"><h3>Move in FM <span class="right">${data.move.length}</span></h3>
+      <${Table} cols=${cols} rows=${data.move} sort=${{ k: "now", dir: "desc" }} onRow=${(r) => go("/player/" + r.uid)} empty="Everyone is in the squad the depth chart plans him for."/></div>
+    <div class="card"><h3>Not in the depth chart <span class="right">${data.surplus.length}</span></h3>
+      <${Table} cols=${cols} rows=${data.surplus} sort=${{ k: "now", dir: "desc" }} onRow=${(r) => go("/player/" + r.uid)} empty="Nobody."/></div>
+    <p class="note">Compares FM's squads (first team, ${data.labels.u18}, ${data.labels.b}) with the depth chart. Each player is in one FM squad;
+      the target is the team where the depth chart gives him his best role (a first-team second backup who starts for the B team
+      goes to the B team and plays). Academy players outside the depth chart aren't listed. Competition registration isn't read yet.</p>`;
 }

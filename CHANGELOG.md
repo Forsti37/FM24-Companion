@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+- Windows installer (per user, no admin rights): Start-menu entries, optional desktop icon, uninstaller. The ZIP stays
+  available.
+- The app opens in your default browser.
+- Clubs interested in a player (FM's own list, also before any bid): shown on players, talents, sell/loan candidates
+  and transfer targets; new interest in your players lands in the inbox.
+- Squad moves: which players sit in the wrong FM squad (first team, academy, B team) compared with the depth chart.
+- Position training: proposals only use your formation with the roles and duties of your tactic; the app can manage
+  it per player.
+- Talents by position, with the same peak as the depth chart; transfer leaders re-ranked with the exact peak.
+- Shortlists: the youth list follows your alert thresholds; bargains are capped at a share of the transfer budget.
+- Board members on the overview; full-width layout.
+
 ## 0.9.0 — first public beta
 
 - Reads FM24 24.4.2 (Steam) while it runs: players, clubs, contracts and release clauses, transfer/loan status,

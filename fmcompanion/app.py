@@ -50,11 +50,13 @@ def start_server() -> subprocess.Popen:
 
 
 def open_window() -> None:
-    for b in BROWSERS:
-        if Path(b).exists():
-            profile = DATA / "app-window"                  # own profile: the window opens as a separate app
-            subprocess.Popen([b, f"--app={URL}", f"--user-data-dir={profile}", "--window-size=1500,950"])
-            return
+    """Open the app in your default browser. FMC_APP_WINDOW=1 opens Edge's separate app window instead."""
+    if os.environ.get("FMC_APP_WINDOW") == "1":
+        for b in BROWSERS:
+            if Path(b).exists():
+                profile = DATA / "app-window"
+                subprocess.Popen([b, f"--app={URL}", f"--user-data-dir={profile}", "--window-size=1500,950"])
+                return
     webbrowser.open(URL)
 
 

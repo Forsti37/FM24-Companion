@@ -260,7 +260,12 @@ def position_training(t: "Targets") -> dict[int, dict]:
 
 def set_position_training(changes: list[dict]) -> list[dict]:
     """changes: [{uid, key}] -> overwrite the s16 key of each player's training-target record. Only players who
-    already have a target (set one once in FM) can be changed: a new record would need an allocation."""
+    already have a target (set one once in FM) can be changed: a new record would need an allocation.
+
+    The position is changed only with c["allow_pos"] (the caller checked that the player is natural, 20, at both
+    the old and the new position): every record moved between two natural positions survived (6 of 6, e.g.
+    Widdrington DC <-> DM), but a record of a position he was still learning, moved elsewhere, was dropped by FM
+    within days (138 of 165, 2026-11-14). Such a change has to be made in FM."""
     reader, src, t = _session()
     w = FMWriter(src)
     live = position_training(t)
@@ -269,6 +274,10 @@ def set_position_training(changes: list[dict]) -> list[dict]:
         v = live.get(c["uid"])
         if not v or not v["addr"]:
             out.append({**c, "ok": False, "error": "no position training yet — set any position once in FM"})
+            continue
+        if (c["key"] & 0x3F) != (v["key"] & 0x3F) and not c.get("allow_pos"):
+            out.append({**c, "ok": False, "error": "position change: set the new position in FM (the app only "
+                                                   "changes role and duty; FM drops a record moved to another position)"})
             continue
         try:
             w.write(v["addr"], struct.pack("<h", c["key"]), struct.pack("<h", v["key"]), f"position training {c['uid']}")

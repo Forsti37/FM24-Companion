@@ -77,7 +77,7 @@ def plan(state, talents: list[dict]) -> dict:
         now = state.meta_now(p)
         t = tal.get(p.uid)
         places = where.get(p.uid, [])
-        base = {"uid": p.uid, "name": p.name, "age": p.age, "ca": p.ca, "pa": p.pa, "now": now,
+        base = {"uid": p.uid, "name": p.name, "age": p.age, "ca": p.ca, "pa": p.pa, "now": now, "interest": state.interest(p),
                 "peak": (t or {}).get("best_peak", now), "positions": p.best_positions(15), "value": p.value,
                 "wage": p.wage, "contract_expires": p.contract_expires, "team": p.team, "loan_club": p.loan_club,
                 "depth": places, "youth_contract": p.first_pro_age is None, "injured": p.injured}
@@ -133,8 +133,10 @@ SOON_AGES = (20, 23)
 def shortlist_plan(state, targets) -> dict:
     """Who belongs on the two managed shortlists. `targets(q)` = server.transfer_targets (rated rows).
 
-    u19      : U19 players from other clubs whose peak would upgrade your XI.
-    upgrades : players from other clubs who upgrade your XI today, or at their peak when they're 20-23.
+    u19      : players up to the alerts' max age from other clubs whose peak clears your alert threshold.
+    upgrades : players from other clubs who would be a starter or the first backup of your first team in the depth
+               chart: rated above the first backup in that slot today, or at their peak (against his peak) when
+               they're 20-23.
     Asking prices and release clauses aren't decoded yet, so bargains can't be picked out."""
     from . import settings
     names = {"u19": settings.name(state.cfg, "shortlist_youth"), "upgrades": settings.name(state.cfg, "shortlist_upgrades"),
@@ -149,18 +151,46 @@ def shortlist_plan(state, targets) -> dict:
             cache[key] = targets({**q, "limit": "all"})["rows"]
         return cache[key]
 
-    def rows(q):
+    def rows(q, any_upgrade=False):
         out = []
         for r in all_rows(q):
             p = state.by_uid.get(r["uid"])
-            if p is not None and not p.own and (r.get("upgrade") or 0) > 0:
+            if p is not None and not p.own and (any_upgrade or (r.get("upgrade") or 0) > 0):
                 out.append({"uid": r["uid"], "name": r["name"], "age": r.get("age"), "club": r.get("club"),
-                            "slot": r.get("slot"), "upgrade": r["upgrade"], "value": r.get("value")})
+                            "slot": r.get("slot"), "upgrade": r["upgrade"], "value": r.get("value"),
+                            "rating": r.get("meta"), "mode": q.get("mode")})
         return out
 
-    u19 = rows({"mode": "peak", "max_age": "19"})
+    # U19: everyone whose peak clears your alert threshold for his position (Settings → Alerts; the Austrian
+    # thresholds for Austrians), the same test as the alerts: the index's "hit"
+    alerts = state.cfg.get("alerts") or {}
+    max_age = int(alerts.get("max_age") or 19)
+    u19 = []
+    for p in state.players:
+        if p.own or p.age is None or p.age > max_age:
+            continue
+        hit = state.ix(p).get("hit")
+        if hit:
+            u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": hit[0],
+                        "peak": hit[1], "threshold": hit[2], "upgrade": round(hit[1] - hit[2], 1), "value": p.value})
+    # the bar per slot: the first team's first backup in the depth chart (today / at his peak); DM DM: the lower one
+    bar = {}
+    first = next((t for t in state.depth()["teams"] if t["key"] == "first"), None)
+    for sl in (first or {}).get("slots", []):
+        c = sl.get("backup") or sl.get("start")
+        if not c:
+            continue
+        for k, v in (("now", c.get("now")), ("peak", c.get("peak"))):
+            if v is not None:
+                cur = bar.get((sl["slot"], k))
+                bar[(sl["slot"], k)] = v if cur is None else min(cur, v)
+    def makes_it(r):
+        b = bar.get((r["slot"], r["mode"]))
+        return b is None or (r.get("rating") is not None and r["rating"] > b)
     seen, upg = set(), []
-    for r in rows({"mode": "now"}) + rows({"mode": "peak", "min_age": str(SOON_AGES[0]), "max_age": str(SOON_AGES[1])}):
+    for r in rows({"mode": "now"}, True) + rows({"mode": "peak", "min_age": str(SOON_AGES[0]), "max_age": str(SOON_AGES[1])}, True):
+        if not makes_it(r):
+            continue
         if r["uid"] not in seen:
             seen.add(r["uid"])
             upg.append(r)
@@ -169,6 +199,8 @@ def shortlist_plan(state, targets) -> dict:
     # bargains: anyone interesting (U19 at peak, upgrade today, or at peak up to 23) whose release clause fits
     # the transfer budget; the clause for foreign clubs applies when he plays outside your club's nation
     budget = (state.context.get("finances") or {}).get("transfer_budget_gbp")
+    pct = settings.threshold(state.cfg, "bargain_budget_pct")
+    cap = budget * float(pct if pct is not None else 25) / 100 if budget is not None else None
     home_nation = (state.clubs.get(state.context.get("club_id")) or {}).get("nation")
     pool = {r["uid"]: r for r in u19 + upg + rows({"mode": "peak", "max_age": str(SOON_AGES[1])})}
     barg = []
@@ -181,16 +213,63 @@ def shortlist_plan(state, targets) -> dict:
         months = None
         if p.contract_expires and state.game_date:
             months = (date.fromisoformat(p.contract_expires[:10]) - date.fromisoformat(state.game_date[:10])).days / 30.4
-        # contract ending within a year: cheap now, free (pre-contract from a foreign club) in its last 6 months
+        # contract ending within a year: the asking price drops (−25 % / −50 %); free only on a pre-contract in its
+        # last 6 months, and only from a foreign club. Everyone else must fit the budget at his price.
         expiring = months is not None and 0 <= months <= expiring_months
-        if (price and (budget is None or price <= budget)) or expiring:
+        free = expiring and months <= 6 and foreign
+        if free or (price and cap is not None and price <= cap):
             barg.append({**r, "clause": clause, "asking": ask, "price": price, "contract_months": round(months, 1) if months is not None else None,
-                         "expiring": expiring,
-                         "per_point": (price if price else 0.0 if months is not None and months <= 6 else 1e12) / max(r["upgrade"], 0.1)})
+                         "expiring": expiring, "free": free,
+                         "per_point": (0.0 if free else price) / max(r["upgrade"], 0.1)})
     barg.sort(key=lambda r: r["per_point"])
     return {"lists": {"u19": {"name": names["u19"], "players": u19}, "upgrades": {"name": names["upgrades"], "players": upg},
                       "bargains": {"name": names["bargains"], "players": barg}},
             "budget": budget,
-            "note": "bargains = release clause or estimated asking price (FM's cached value, contract, clauses; "
-                    "docs/re/asking-price.md) within the transfer budget, or a contract ending within 12 months; "
-                    "cheapest per rating point first, contracts in their last 6 months (free) at the top"}
+            "note": "bargains = release clause or estimated asking price (FM's cached value, contract incl. the expiring-contract "
+                    "discount, clauses; docs/re/asking-price.md) within a share of the transfer budget (Settings), or free on a pre-contract "
+                    "(last 6 months, foreign club); free ones first, then cheapest per rating point"}
+
+
+def squad_moves(state) -> dict:
+    """Who sits in the wrong FM squad compared with the depth chart. In FM each player is in exactly one squad:
+    the first team, the academy, or the B team you train (FC Liefering, its own club). Target = the team where the
+    depth chart gives him his best role (starter before backup; a first-team second backup who starts for the B
+    team belongs to the B team, he plays there and steps up when needed)."""
+    from . import settings
+    from .depth import ROLES
+    chart = state.depth()
+    labels = {t: settings.team_label(state.cfg, t) for t in ("first", "b", "u18")}
+    order = {"first": 0, "b": 1, "u18": 2}
+    plan: dict = {}                                    # uid -> {team key: (role rank, "DM start")}
+    for t in chart["teams"]:
+        for sl in t["slots"]:
+            for rank, r in enumerate(ROLES):
+                c = sl.get(r)
+                if c:
+                    cur = plan.setdefault(c["uid"], {}).get(t["key"])
+                    if cur is None or rank < cur[0]:
+                        plan[c["uid"]][t["key"]] = (rank, f"{sl['slot']} {r}")
+    have_b = any("b" in (p.fm_teams or []) for p in state.own)
+    key_of = lambda n: "first" if n == "first" else "b" if n == "b" else "u18"
+    move, surplus = [], []
+    for p in state.own:
+        if p.loan_club or not p.fm_teams:
+            continue
+        want = plan.get(p.uid, {})
+        have = key_of(p.fm_teams[0])
+        row = {"uid": p.uid, "name": p.name, "age": p.age, "positions": p.best_positions(15),
+               "now": state.meta_now(p), "injured": p.injured, "fm": labels[have],
+               "plan": [f"{labels[k]}: {v[1]}" for k, v in sorted(want.items(), key=lambda kv: order[kv[0]])]}
+        if want:
+            cands = [k for k in want if k != "b" or have_b]
+            if not cands:
+                continue
+            target = min(cands, key=lambda k: (want[k][0], order[k]))
+            if target != have:
+                move.append(dict(row, to=labels[target], action=f"move to {labels[target]} ({want[target][1]})"))
+        elif have != "u18":
+            young = (p.age or 99) <= 18
+            surplus.append(dict(row, action="in no team of the depth chart: " +
+                                ("move to the academy" if young else "loan or sell")))
+    key = lambda r: (-(r["now"] or 0))
+    return {"move": sorted(move, key=key), "surplus": sorted(surplus, key=key), "have_b": have_b, "labels": labels}

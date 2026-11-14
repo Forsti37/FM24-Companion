@@ -10,7 +10,7 @@ export function Home() {
   const nf = season.data && season.data.next_fixture;
   const alerts = inbox.data ? inbox.data.alerts.filter((a) => !a.seen) : [];
   const batches = inbox.data ? inbox.data.batches : [];
-  const unseen = (b) => ["new", "transfers", "ca_jumps"].reduce((n, k) => n + b[k].filter((x) => !x.seen).length, 0);
+  const unseen = (b) => ["new", "transfers", "ca_jumps", "interest"].reduce((n, k) => n + (b[k] || []).filter((x) => !x.seen).length, 0);
   const issues = season.data ? season.data.training_check.filter((r) => r.issues.length) : [];
   return html`
   <div class="grid g4" style="margin-bottom:14px">
@@ -31,7 +31,7 @@ export function Home() {
     <div class="card"><h2>Changes since earlier reads <a class="right" href="#/inbox?tab=changes">open inbox →</a></h2>
       ${inbox.loading ? html`<${Loading}/>` : batches.length ? html`<table><tbody>${batches.slice(0, 6).map((b) => html`<tr>
         <td>${date(b.from)} → ${date(b.to)}</td><td class="num">${b.new.length} new</td><td class="num">${b.transfers.length} transfers</td>
-        <td class="num">${b.ca_jumps.length} CA jumps</td><td class="num">${unseen(b) ? html`<span class="tag amber">${unseen(b)} unseen</span>` : html`<span class="tag green">seen</span>`}</td></tr>`)}</tbody></table>`
+        <td class="num">${b.ca_jumps.length} CA jumps</td><td class="num">${(b.interest || []).length} new interest</td><td class="num">${unseen(b) ? html`<span class="tag amber">${unseen(b)} unseen</span>` : html`<span class="tag green">seen</span>`}</td></tr>`)}</tbody></table>`
         : html`<div class="empty">Changes appear after the second read of your save.</div>`}
     </div>
     <div class="card"><h2>Training this week <a class="right" href="#/development">development →</a></h2>
@@ -45,7 +45,13 @@ export function Home() {
     <div class="card"><h2>Data</h2>
       <div class="small">Game date <b>${date(s.game_date)}</b> · ${(s.players).toLocaleString()} players read · index ${s.indexed ? "ready" : html`<span class="warn">missing — run analyze in Settings</span>`}</div>
       <div class="small mute" style="margin-top:6px">Auto-read when the game date moves on: <b>${s.config.auto_dump ? "on" : "off"}</b>.
-        Injuries can't be read from memory yet — mark unavailable players on the Squad page.</div>
+        Injuries come from FM; mark other unavailable players on the Squad page.</div>
     </div>
+    ${s.board && s.board.length ? html`<div class="card"><h2>Board</h2>
+      <table><thead><tr><th>Name</th><th>Job</th><th class="num" title="1–20; mapping of the bytes medium-confidence (docs/re/club-board.md)">Business</th>
+        <th class="num">Interference</th><th class="num">Patience</th><th class="num">Resources</th></tr></thead>
+      <tbody>${s.board.map((m) => html`<tr><td class="name">${m.name}</td><td class="small">${m.job}</td>
+        ${["business", "interference", "patience", "resources"].map((k) => html`<td class="num">${(m.attrs || {})[k] ?? "–"}</td>`)}</tr>`)}</tbody></table>
+      <p class="note">Chairman attributes as FM stores them (1–20). Which byte is which attribute is not verified against FM's UI yet.</p></div>` : null}
   </div>`;
 }

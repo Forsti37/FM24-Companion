@@ -1,6 +1,6 @@
 [project]
 name = "fm24-companion"
-version = "0.9.0"
+version = "0.10.0"
 description = "FM24 companion: reads the running game's memory and applies FM-Arena research to buying, development and team selection"
 requires-python = ">=3.14"
 dependencies = ["numpy>=1.24"]

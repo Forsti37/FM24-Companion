@@ -6,8 +6,8 @@ from typing import Optional
 
 from .model import Player
 
-# EBFM measured Important Matches by competition reputation (1..200). FM24's reputation value of a
-# competition is not decoded yet, so the competition name picks a tier. Shown to the user, overridable.
+# EBFM measured Important Matches by competition reputation (1..200). The fixture carries the competition's own
+# reputation (COMP+0x180, docs/re/match-importance.md); older reads without it fall back to a tier by name.
 TIERS = [
     (("champions league", "ligue des champions", "uefa cl"), 200, "Champions League"),
     (("europa", "conference", "libertadores", "afc champions", "club world"), 150, "continental"),
@@ -31,7 +31,12 @@ def next_fixture(ctx: dict, today: Optional[str]) -> Optional[dict]:
     if not fx:
         return None
     f = dict(min(fx, key=lambda f: f["date"]))
-    f["big_match_rep"], f["tier"] = competition_tier(f.get("competition", ""))
+    rep = f.get("comp_rep")
+    if rep:
+        f["big_match_rep"] = rep
+        f["tier"] = f"reputation {rep}/200"
+    else:
+        f["big_match_rep"], f["tier"] = competition_tier(f.get("competition", ""))
     return f
 
 

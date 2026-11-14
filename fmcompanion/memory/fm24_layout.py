@@ -34,6 +34,7 @@ P_GUIDE_VALUE = 0x1D0             # unverified, u32
 # Transfer value, native GBP. FM fills it lazily (988 of 335k on 2037-09-01: your club, your league,
 # players you looked at); 0xFFFFFFFF where the UI shows a range. UI-matched x1.195 for 17 Salzburg players.
 P_TRANSFER_VALUE = 0x1D4          # u32
+P_INTEREST = 0x350                # {begin, end} of u32 club row ids: clubs interested in him (docs/re/club-targets.md)
 P_SHARPNESS = 0x1F4               # i16 0..10000 (fm24bot validated)
 P_FATIGUE = 0x1F6                 # i16, research only
 P_CONDITION = 0x1F8               # i16 0..10000 (fm24bot validated)
@@ -357,7 +358,8 @@ class FM24Reader:
         cache = self.__dict__.setdefault("_clubs", {})
         if club in cache:
             return cache[club]
-        info = {"id": self.src.u32(club + CLUB_ID), "name": self._entry(self.src.u64(club + CLUB_NAME)),
+        info = {"id": self.src.u32(club + CLUB_ID), "row": self.src.u32(club + 0x08),
+                "name": self._entry(self.src.u64(club + CLUB_NAME)),
                 "nation": self.nation(self.src.u64(club + CLUB_NATION)), "founded": None,
                 "facilities": None}
         prof = self.src.u64(club + CLUB_PROFILE)
@@ -493,6 +495,12 @@ class FM24Reader:
         nat_ptr = struct.unpack_from("<Q", blob, h + H_NATION)[0]
         value = u32(P_TRANSFER_VALUE)
         injury_until = self.injury_until(base, struct.unpack_from("<Q", blob, P_INJURIES)[0], today)
+        interest = []
+        ib, ie = struct.unpack_from("<QQ", blob, P_INTEREST)
+        if ib and ib < ie and ie - ib <= 4 * 200 and (ie - ib) % 4 == 0:
+            raw_i = self.src.read(ib, ie - ib)
+            if raw_i:
+                interest = list(struct.unpack("<%dI" % (len(raw_i) // 4), raw_i))
         return {
             "late_bloomer": blob[P_LATE_BLOOMER] == 0x40,
             "projected_ability": blob[P_PROJECTED_ABILITY] or None,
@@ -522,6 +530,7 @@ class FM24Reader:
             "fatigue": float(i16(P_FATIGUE)) if usable else None,
             "injured": injury_until is not None,
             "injury_until": injury_until,
+            "interest_rows": interest,
             "attributes": attrs, "positions": positions,
             "reputation": {"home": i16(P_REP_HOME), "current": i16(P_REP_CURRENT), "world": i16(P_REP_WORLD)},
         }

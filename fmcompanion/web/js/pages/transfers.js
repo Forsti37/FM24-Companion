@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useStatus, managedName, api, qs, Table, Pager, Loading, Err, PLink, Tags, MetaV, Delta, money, go, f2, sgn, cls, Seg } from "../lib.js";
+import { html, useState, useEffect, useStatus, managedName, api, qs, Table, Pager, Loading, Err, PLink, Tags, Interest, MetaV, Delta, money, go, f2, sgn, cls, Seg } from "../lib.js";
 import { useFields, store, Advanced, Presets } from "./players.js";
 
 const BLANK = { sort: "upgrade", min_age: "", max_age: "", nation: "", club: "", max_value_m: "", only: "", mode: "now" };
@@ -77,7 +77,7 @@ export function Transfers() {
     store.set("fmc.targets.filters", BLANK); store.set("fmc.targets.where", w); };
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const cols = [
-    { k: "name", t: "Player", cls: "name", f: (r) => html`<${PLink} p=${r}/>` },
+    { k: "name", t: "Player", cls: "name", f: (r) => html`<${PLink} p=${r}/><${Interest} p=${r}/>` },
     { k: "age", t: "Age", num: true }, { k: "club", t: "Club" }, { k: "slot", t: "Slot", f: (r) => html`${r.slot}${r.retrain ? html` <span class="tag" title=${"rated as if he had learned " + r.retrain + " (familiarity 18, after FM's one-off retraining cut); ~" + r.learn_matches + " matches to learn"}>learn ~${r.learn_matches}</span>` : null}` },
     { k: "meta", t: f.mode === "peak" ? "Peak in slot" : "Rating in slot", num: true, f: (r) => html`<${MetaV} v=${r.meta}/>`,
       title: f.mode === "peak" ? "the rating he can reach in that slot: growth to his cap after a move to you; young players in a slot they'd learn" : "his rating in that slot today" },

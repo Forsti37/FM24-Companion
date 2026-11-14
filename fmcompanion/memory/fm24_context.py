@@ -61,6 +61,7 @@ class SaveContext:
     shortlists: dict = field(default_factory=dict)       # list name -> [uid]
     targets: list = field(default_factory=list)          # [{uid, priority}]
     teams: list = field(default_factory=list)            # [{id, name, uids}] of your club
+    board: list = field(default_factory=list)            # your club's board (docs/re/club-board.md)
     problems: list = field(default_factory=list)
 
 
@@ -158,6 +159,13 @@ class FM24Context:
             out.append({"id": self.src.u32(team + 0x0C), "name": self.r.string(self.src.u64(team + TEAM_NAME)),
                         "uids": uids})
         return out
+
+    def board(self, club: int) -> list[dict]:
+        """Chairman, directors, general manager: name, job, the chairman attributes, personality."""
+        from .boardprobe import board
+        keep = ("business", "interference", "patience", "resources")
+        return [{"name": m.get("name"), "job": m.get("job"), "uid": m.get("uid"),
+                 "attrs": {k: (m.get("attrs") or {}).get(k) for k in keep}} for m in board(self.src, self.r, club, ctx=self)]
 
     # teams you train --------------------------------------------------------------------
     def training_nodes(self, person: int) -> list[tuple[int, int]]:
@@ -273,13 +281,17 @@ class FM24Context:
                         when = decode_packed(struct.unpack_from("<I", raw, 0x4C)[0])
                         comp = self.src.u64(fname + 0x18) if fname else None
                         cname = self._entry(self.src.u64(comp + 0x48)) if comp else ""
+                        # COMP+0x180: competition reputation 0..200 (docs/re/match-importance.md; FM's development
+                        # routine uses it / 10 as the played level)
+                        crep = ((self.src.u32(comp + 0x180) or 0) & 0xFFFF) if comp else 0
                         opp = away if home == team else home
                         oclub = self.src.u64(opp + 0x30)
                         result = self._rtti(fx) == ".?AVFIXTURE_RESULT@sicomps@@"
                         out.append({"date": when.isoformat() if when else None, "competition": cname,
                                     "home": home == team,
                                     "opponent": self._entry(self.src.u64(oclub + 0xC0)) if oclub else "",
-                                    "score": [raw[0x64], raw[0x68]] if result else None, "year": year})
+                                    "score": [raw[0x64], raw[0x68]] if result else None, "year": year,
+                                    "comp_rep": crep if 0 < crep <= 200 else None})
         uniq = {(f["date"], f["opponent"], f["competition"]): f for f in out}
         return sorted(uniq.values(), key=lambda f: f["date"] or "")
 
@@ -329,7 +341,8 @@ class FM24Context:
                          ("fixtures", lambda: self.fixtures(team)),
                          ("shortlists", lambda: self.shortlists(staff)),
                          ("targets", lambda: self.targets(staff)),
-                         ("teams", lambda: self.teams(club))):
+                         ("teams", lambda: self.teams(club)),
+                         ("board", lambda: self.board(club))):
             try:
                 setattr(ctx, name, fn())
             except Exception as e:                       # pragma: no cover - live only
@@ -337,6 +350,11 @@ class FM24Context:
         try:
             squad_persons = []                           # every team you train: first team, academy, B team
             for tm in self.managed_teams(person, team, club):
+                if self.src.u64(tm + TEAM_CLUB) != club:     # B team of its own club (FC Liefering): its squad too
+                    uids = [self.src.u32(p + PERSON_IN_PLAYER + 0x0C) for p in self._vec(tm + TEAM_SQUAD, 512)
+                            if (p + PERSON_IN_PLAYER) in self.persons]
+                    ctx.teams.append({"id": self.src.u32(tm + 0x0C), "name": self.r.string(self.src.u64(tm + TEAM_NAME)),
+                                      "uids": [u for u in uids if u], "b_team": True})
                 for p in self._vec(tm + 0x38, 512):
                     if (p + PERSON_IN_PLAYER) in self.persons and (p + PERSON_IN_PLAYER) not in squad_persons:
                         squad_persons.append(p + PERSON_IN_PLAYER)

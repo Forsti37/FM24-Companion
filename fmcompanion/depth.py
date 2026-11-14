@@ -60,13 +60,24 @@ def now_points(p: Player, slot: str) -> float:
     return slot_score(p, slot, matchday=False)
 
 
+def base_peak(p: Player, cache: dict) -> float:
+    """His peak Meta in his home slot: the month-by-month projection (exact_peak; the fast one-row estimate can be
+    off by ~1.5 points for keepers), never below the fast estimate or today. Talents and depth chart share it."""
+    if p.uid not in cache:
+        if (p.ca_limit or 0) > (p.ca or 0):
+            fast = POT.fast_peak(p)          # exact only for your own players: ~3 ms each, too slow for a market scan
+            cache[p.uid] = max(fast, POT.exact_peak(p)) if p.own else fast
+        else:
+            cache[p.uid] = meta(p)
+    return cache[p.uid]
+
+
 def peak_points(p: Player, slot: str, cache: dict) -> float:
     """Peak Meta in `slot`: his reachable peak (home slot) shifted to the slot. Talents are young, so a slot
     he isn't accomplished in counts as learned (familiarity 18 after FM's one-off cut, rca.learned_points)."""
     if p.is_gk != (slot_position(slot) == "GK"):
         return NO
-    if p.uid not in cache:
-        cache[p.uid] = POT.fast_peak(p) if (p.ca_limit or 0) > (p.ca or 0) else meta(p)
+    base_peak(p, cache)
     if p.prof(slot) >= 15:
         shift = 0.0 if p.is_gk else meta(p, slot) - meta(p)
         return cache[p.uid] + shift - proficiency_penalty(p.prof(slot)) - foot_penalty(p, slot)

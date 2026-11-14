@@ -38,13 +38,14 @@ logged (Settings → Write log). Writing is refused on any FM build other than t
 
 ## Install
 
-1. Download `FM24Companion-<version>.zip` from the releases and unpack it anywhere (e.g. `Documents\FM24Companion`).
-2. Double-click **`Install (Start menu).bat`** once. It adds *FM24 Companion* and *FM24 Companion - stop* to your
-   Start menu (no admin rights; `Uninstall (Start menu).bat` removes them).
-3. Start Football Manager 2024 and load your save, then start *FM24 Companion* from the Start menu. The app opens in
-   its own window (Edge or Chrome app mode). Without the Start menu entry: double-click `start.bat`, and your
-   browser opens <http://127.0.0.1:8770>.
-4. In **Settings**, set your tactic's 11 positions (formation).
+1. Download `FM24Companion-<version>-Setup.exe` from the releases and run it. It installs for your user only (no admin
+   rights) and adds *FM24 Companion* and *FM24 Companion - stop* to your Start menu. Windows may warn that the
+   publisher is unknown, because the installer isn't code-signed: "More info" → "Run anyway". Uninstall it under
+   Windows Settings → Apps.
+   Prefer no installer? Unpack `FM24Companion-<version>.zip` anywhere and run `Install (Start menu).bat` once.
+2. Start Football Manager 2024 and load your save, then start *FM24 Companion* from the Start menu. The app opens in
+   your default browser (<http://127.0.0.1:8770>). Without the Start menu entry: double-click `start.bat`.
+3. In **Settings**, set your tactic's 11 positions (formation).
 
 The ZIP contains its own Python; nothing is installed system-wide. From source: Python 3.14,
 `pip install -e .`, then `python -m fmcompanion.cli serve`.

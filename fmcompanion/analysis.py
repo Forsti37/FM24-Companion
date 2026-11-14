@@ -99,6 +99,8 @@ def build_index(players: list[Player], alerts: dict, log=print) -> dict:
         pos, best = POT.best_position(values)
         if best is None:
             pos, best = scale.player_rating(p, peak)
+        if p.own and p.interest:             # clubs interested in your players: alerts on new ones (diff)
+            rows.setdefault("_interest", {})[str(p.uid)] = sorted(set(p.interest))
         rows[str(p.uid)] = {"c": p.club_id, "ca": p.ca, "pa": p.pa, "cap": p.ca_limit, "dc": p.dev_ceiling, "m": now,
                             "pk": best, "pp": pos,
                             "x": is_exact, "hit": best_hit(values, thr), "loan": p.loan_club}
@@ -123,8 +125,11 @@ def build_index_parallel(players: list[Player], alerts: dict, log=print, workers
     rows: dict = {}
     with ProcessPoolExecutor(max_workers=workers) as ex:
         for part in ex.map(_index_chunk, [(players[i:i + size], alerts) for i in range(0, len(players), size)]):
+            extra = part.pop("_interest", None)
             rows.update(part)
-    log(f"Index: {len(rows)} players with {workers} processes, {sum(1 for r in rows.values() if r['x'])} exact projections")
+            if extra:
+                rows.setdefault("_interest", {}).update(extra)
+    log(f"Index: {len(rows)} players with {workers} processes, {sum(1 for k, r in rows.items() if not k.startswith('_') and r['x'])} exact projections")
     return rows
 
 
@@ -148,8 +153,15 @@ def save_inbox(inbox: dict) -> None:
 
 
 def diff(prev: dict, cur: dict, ca_jump: int) -> dict:
-    new, transfers, jumps = [], [], []
+    new, transfers, jumps, interest = [], [], [], []
+    before, now = prev.get("_interest") or {}, cur.get("_interest") or {}
+    for uid, clubs in now.items():
+        added = sorted(set(clubs) - set(before.get(uid) or []))
+        if added and "_interest" in prev:         # no alerts against a read from before this field
+            interest.append({"uid": int(uid), "clubs": added})
     for uid, r in cur.items():
+        if uid.startswith("_"):
+            continue
         o = prev.get(uid)
         if o is None:
             new.append(int(uid))
@@ -158,7 +170,7 @@ def diff(prev: dict, cur: dict, ca_jump: int) -> dict:
             transfers.append({"uid": int(uid), "from": o.get("c"), "to": r.get("c")})
         if o.get("ca") is not None and r.get("ca") is not None and r["ca"] - o["ca"] >= ca_jump:
             jumps.append({"uid": int(uid), "from": o["ca"], "to": r["ca"]})
-    return {"new": new, "transfers": transfers, "ca_jumps": jumps}
+    return {"new": new, "transfers": transfers, "ca_jumps": jumps, "interest": interest}
 
 
 def find_alerts(players: dict[int, Player], cur: dict, alerts: dict, alerted: dict, date: str) -> list[dict]:
@@ -166,6 +178,8 @@ def find_alerts(players: dict[int, Player], cur: dict, alerts: dict, alerted: di
     if not alerts.get("enabled"):
         return out
     for uid, r in cur.items():
+        if uid.startswith("_"):
+            continue
         p = players.get(int(uid))
         hit = r.get("hit")
         if p is None or p.own or not hit:
@@ -202,7 +216,11 @@ def after_dump(snap: dict, cfg: Optional[dict] = None, log=print, notify: bool =
         inbox["batches"].append({"from": prev_tag, "to": tag, **d, "seen": []})
         inbox["batches"] = inbox["batches"][-MAX_BATCHES:]
         log(f"Changes {prev_tag} -> {tag}: {len(d['new'])} new, {len(d['transfers'])} transfers, "
-            f"{len(d['ca_jumps'])} CA jumps")
+            f"{len(d['ca_jumps'])} CA jumps, {len(d['interest'])} of your players with new interest")
+        if d["interest"] and notify and alerts_cfg.get("toast", True):
+            names = ", ".join(by_uid[i["uid"]].name for i in d["interest"][:3] if i["uid"] in by_uid)
+            more = f" +{len(d['interest']) - 3} more" if len(d["interest"]) > 3 else ""
+            toast("FM24 Companion", f"New club interest in {names}{more}")
     new_alerts = find_alerts(by_uid, cur, alerts_cfg, inbox.setdefault("alerted", {}), tag)
     inbox.setdefault("alerts", []).extend(new_alerts)
     save_inbox(inbox)

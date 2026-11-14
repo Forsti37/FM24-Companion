@@ -34,7 +34,7 @@ const FEATURES = [
 ];
 const NAMES = [["shortlist_youth", "Shortlist: youth"], ["shortlist_upgrades", "Shortlist: upgrades"], ["shortlist_bargains", "Shortlist: bargains"],
   ["selection_first", "Selection: first team"], ["selection_b", "Selection: B team"], ["selection_u18", "Selection: U18"]];
-const THRESH = [["loan_min_age", "Loan candidates from age"], ["loan_max_age", "Loan candidates up to age"], ["expiring_months", "Bargains: contract ends within (months)"],
+const THRESH = [["loan_min_age", "Loan candidates from age"], ["loan_max_age", "Loan candidates up to age"], ["expiring_months", "Bargains: contract ends within (months)"], ["bargain_budget_pct", "Bargains: price at most % of transfer budget"],
   ["renew_months", "Renewals due within (months)"], ["big_talent_gain", "First-team player may play for the B team below his peak by (rating points)"],
   ["friendlies_per_week", "Friendlies per week at most"]];
 const WARNING = "This feature writes into the running Football Manager 24 (single-player only). Writing into a game's memory is not " +
@@ -123,6 +123,7 @@ export function Settings() {
   const peaks = useApi("peaks");
   const [club, setClub] = useState(cfg.club || "");
   const [form, setForm] = useState(cfg.formation.join(" "));
+  const [lay, setLay] = useState((cfg.selection_layout || []).join(" "));
   const [al, setAl] = useState({ enabled: !!s.alerts.enabled, max_age: s.alerts.max_age ?? "", toast: s.alerts.toast !== false });
   const [thrAll, setThrAll] = useState(asText(s.alerts.thresholds));
   const [thrAut, setThrAut] = useState(asText(s.alerts.thresholds_austria));
@@ -181,6 +182,11 @@ export function Settings() {
         <option value="">preset…</option>${Object.keys(s.formations).map((k) => html`<option>${k}</option>`)}</select>
         <input class="grow" value=${form} onInput=${(e) => setForm(e.target.value)}/>
         <button class="btn primary" onClick=${() => save({ formation: form.trim().split(/\s+/) })}>Save</button></div>
+      <p class="small mute" style="margin-top:12px">FM's own order of these 11 slots in a saved team selection (the lineups the app writes).
+        Load an app lineup in FM and list the positions in the order the app's plan names them, or read them off FM's
+        selection: same slots as the formation, e.g. <code>GK WBR DCR DCL WBL AMR DM DM AML ST DC</code>. Empty = guess.</p>
+      <div class="row"><input class="grow" value=${lay} onInput=${(e) => setLay(e.target.value)} placeholder="slot order in FM"/>
+        <button class="btn" onClick=${() => save({ selection_layout: lay.trim() ? lay.trim().split(/\s+/) : [] })}>Save</button></div>
     </div>
 
     <div class="card"><h3>Display & club</h3>

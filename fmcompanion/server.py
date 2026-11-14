@@ -40,7 +40,7 @@ from .season import next_fixture, training_check, week_summary
 
 WEB = Path(__file__).parent / "web"
 # keys the UI may change; anything else in POST /api/config is ignored
-CONFIG_KEYS = ("club", "formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "managed_selections",
+CONFIG_KEYS = ("club", "formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "managed_selections", "position_training", "tactic_roles", "selection_layout",
                "automation", "names", "team_labels", "thresholds", "snapshots", "meta_weights", "filter_presets")
 POLL_SECONDS = 60
 # The harness / experiments modules are not shipped in the public release (scripts/build_release.py).
@@ -124,6 +124,10 @@ class State:
     def invalidate_depth(self):
         self._depth = None
 
+    def interest(self, p: Player) -> list[str]:
+        """Names of the clubs interested in him (FM's reverse list, docs/re/club-targets.md)."""
+        return sorted((self.clubs.get(c) or {}).get("name") or f"club {c}" for c in p.interest or [])
+
     def ix(self, p: Player) -> dict:
         return self.index.get(str(p.uid)) or {}
 
@@ -161,7 +165,7 @@ def row(state: State, p: Player, extra: bool = False) -> dict:
          "meta": round(state.meta_now(p), 2), "peak": ix.get("pk"),
          "peak_pos": ix.get("pp"), "peak_exact": ix.get("x"), "value": p.value, "wage": p.wage,
          "contract_expires": p.contract_expires, "injured": p.injured, "injury_until": p.injury_until, "loan_club": p.loan_club,
-         "own": p.own, "first_team": p.first_team, "team": p.team}
+         "own": p.own, "first_team": p.first_team, "team": p.team, "interest": state.interest(p)}
     if extra:
         r.update({"condition": p.condition, "sharpness": p.sharpness, "morale": p.morale,
                   "fatigue": p.fatigue, "readiness_fresh": p.readiness_fresh,
@@ -275,6 +279,9 @@ def inbox_view(state: State) -> dict:
             "ca_jumps": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
                           "ca_from": t["from"], "ca_to": t["to"]}
                          for t in b.get("ca_jumps", []) if t["uid"] in state.by_uid],
+            "interest": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
+                          "new_clubs": ", ".join((clubs.get(c) or {}).get("name") or f"club {c}" for c in t["clubs"])}
+                         for t in b.get("interest", []) if t["uid"] in state.by_uid],
         })
     alerts = [{**row(state, state.by_uid[a["uid"]]), **a} for a in reversed(ib.get("alerts", []))
               if a["uid"] in state.by_uid]
@@ -286,7 +293,7 @@ def unseen_counts(state: State) -> dict:
     changes = 0
     for b in ib.get("batches", []):
         seen = set(b.get("seen", []))
-        for k in ("new", "transfers", "ca_jumps"):
+        for k in ("new", "transfers", "ca_jumps", "interest"):
             changes += sum(1 for x in b.get(k, []) if (x if isinstance(x, int) else x["uid"]) not in seen)
     return {"changes": changes, "alerts": sum(1 for a in ib.get("alerts", []) if not a.get("seen"))}
 
@@ -304,7 +311,7 @@ def mark_seen(body: dict) -> None:
             if body.get("batch") not in (None, b["to"]):
                 continue
             ids = set(b.get("new", [])) | {t["uid"] for t in b.get("transfers", [])} | \
-                  {t["uid"] for t in b.get("ca_jumps", [])}
+                  {t["uid"] for t in b.get("ca_jumps", [])} | {t["uid"] for t in b.get("interest", [])}
             b["seen"] = sorted(set(b.get("seen", [])) | (ids if everything else ids & uids))
     analysis.save_inbox(ib)
 
@@ -362,6 +369,7 @@ def run_dump(state: State) -> str:
         except Exception:
             pass
         auto_focus(state)
+        auto_position_training(state)
         auto_shortlists(state)
         auto_schedules(state)
         auto_selections(state)
@@ -504,6 +512,29 @@ def auto_listing(state: State) -> None:
                                       "failed": [r for r in res if not r["ok"]]}
     except Exception as e:
         state.live["auto_listing"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def auto_position_training(state: State) -> None:
+    """After a dump: set the proposed position training for the players you let the app manage
+    (Position training page, config position_training.managed)."""
+    managed = set(int(u) for u in ((state.cfg.get("position_training") or {}).get("managed") or []))
+    if not managed:
+        return
+    if len(state.cfg.get("tactic_roles") or []) != len(state.cfg.get("formation") or []):
+        state.live["auto_position_training"] = {"at": time.time(), "error": "save your tactic's roles on the "
+                                                "Position training page first"}
+        return
+    try:
+        from . import roles as RL
+        from .memory import writer
+        ch = [{"uid": r["uid"], "key": RL.pack_key(RL.POS_CODE[r["pos"]], RL.ROLE_CODE[r["role"]], RL.DUTY_CODE[r["duty"]]),
+               "allow_pos": r["current_pos"] != r["pos"]}
+              for r in position_training_view(state)["rows"] if r["uid"] in managed and not r["same"] and not r["in_fm"]]
+        res = writer.set_position_training(ch) if ch else []
+        state.live["auto_position_training"] = {"at": time.time(), "set": sum(r["ok"] for r in res),
+                                                "failed": [r for r in res if not r["ok"]]}
+    except Exception as e:
+        state.live["auto_position_training"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
 
 
 def auto_shortlists(state: State) -> None:
@@ -664,6 +695,7 @@ def transfer_targets(state: State, q: dict) -> dict:
     lim = len(all_rows) if q.get("limit") == "all" else min(int(q.get("limit") or 50), 500)   # "all": internal callers
     rows = all_rows[off:off + lim]
     for r in rows:
+        r["interest"] = state.interest(state.by_uid[r["uid"]])
         pos = slot_position(r["slot"])
         r["meta_points"], r["upgrade_points"] = r["meta"], r["upgrade"]
         r["meta"], r["upgrade"] = scale.rating(r["meta"], pos), scale.delta(r["upgrade"], pos)
@@ -721,7 +753,8 @@ def talents_view(state: State) -> list[dict]:
     """Every player of your club who hasn't reached his peak yet (academy, loans and squad alike), with his
     depth-chart team if he has one. Peak: the index's peak in his natural positions; up to retrain_max_age
     also the best slot of your formation he'd still have to learn (depth.peak_points)."""
-    from .depth import ROLES, peak_points
+    from .depth import ROLES, peak_points, now_points, base_peak
+    from . import potential as POT
     from .development import minutes_short
     form = state.cfg.get("formation") or []
     young = int(state.cfg.get("retrain_max_age") or 0)
@@ -736,6 +769,9 @@ def talents_view(state: State) -> list[dict]:
     for p in state.own:
         ix = state.ix(p)
         now, peak, peak_pos = state.meta_now(p), ix.get("pk"), ix.get("pp")
+        vals = POT.by_position(p, base_peak(p, cache))          # same projection as the depth chart
+        if vals:
+            peak_pos, peak = POT.best_position(vals)
         learn_pos, learn_peak = None, None
         if young and (p.age or 99) <= young and not p.is_gk:
             for s_ in dict.fromkeys(form):
@@ -746,6 +782,15 @@ def talents_view(state: State) -> list[dict]:
                 v = scale.rating(k, pos)
                 if learn_peak is None or v > learn_peak:
                     learn_pos, learn_peak = pos, v
+        slots = {}                                    # same numbers as the depth chart, per formation slot he plays
+        for s_ in dict.fromkeys(form):
+            pos = slot_position(s_)
+            if (pos == "GK") != bool(p.is_gk) or p.prof(pos) < 15:
+                continue
+            k, n = peak_points(p, s_, cache), now_points(p, s_)
+            v = {"slot": s_, "peak": scale.rating(k, pos), "now": scale.rating(n, pos), "prof": p.prof(pos)}
+            if pos not in slots or v["peak"] > slots[pos]["peak"]:
+                slots[pos] = v                        # DCL/DC/DCR: keep the best side
         best = max(x for x in (peak, learn_peak, now) if x is not None)
         room = (p.ca_limit - p.ca) if (p.ca_limit is not None and p.ca is not None) else None
         if (room is None or room <= 1) and best <= now + 0.5:
@@ -755,41 +800,130 @@ def talents_view(state: State) -> list[dict]:
                     "learn_pos": learn_pos, "learn_peak": learn_peak, "best_peak": best, "gain": round(best - now, 1),
                     "positions": p.best_positions(15), "match_points_last": p.match_points_last,
                     "youth_contract": p.first_pro_age is None, "loan_club": p.loan_club, "team": p.team,
-                    "depth": where.get(p.uid, []), "injured": p.injured, "advice": minutes_short(p)})
+                    "depth": where.get(p.uid, []), "injured": p.injured, "advice": minutes_short(p), "slots": slots,
+                    "interest": state.interest(p)})
     out.sort(key=lambda r: -(r["best_peak"] or 0))
     return out
 
 
-def position_training_view(state: State) -> dict:
-    """Every player FM holds individual training for: his position/role training now and the app's proposal
-    (the slot retraining_overview marks worth learning, else his best natural position, keeping his role)."""
+PIPELINE = 3        # extra places per formation slot for players the depth chart doesn't plan
+LEARN_COST = 1.0    # league points a new position must win by: ~2 seasons of training it, FM's one-off cut (T11)
+
+
+def tactic_roles(state: State) -> list[tuple[str, str]]:
+    """Role and duty of each formation slot (config tactic_roles, set on the Position training page); FM's first
+    role at the position where it isn't set or doesn't exist there."""
     from . import roles as RL
+    form = state.cfg.get("formation") or []
+    saved = state.cfg.get("tactic_roles") or []
+    out = []
+    for i, s_ in enumerate(form):
+        pos = slot_position(s_)
+        rd = saved[i] if i < len(saved) and saved[i] else None
+        if rd and rd[0] in RL.ROLES.get(pos, []) and rd[1] in RL.duties(rd[0]):
+            out.append((rd[0], rd[1]))
+        else:
+            out.append(RL.default_role(pos) if pos in RL.ROLES else (None, None))
+    return out
+
+
+def position_training_view(state: State) -> dict:
+    """Every player FM holds individual training for: his position/role training now and the app's proposal, always
+    a slot of your formation with that slot's role and duty (tactic_roles), chosen for the long run:
+    1. the slot the depth chart plans him in (one assignment over the whole squad, Liefering/U18 by peak, slots he
+       could still learn included), so two players never swap into each other's positions,
+    2. else one joint assignment of the others to PIPELINE more places per slot by peak (a slot he isn't natural in
+       only up to retrain_max_age, at LEARN_COST league points),
+    3. else his best natural slot of your formation."""
+    from . import roles as RL
+    from .depth import ROLES as DROLES, peak_points
+    form = state.cfg.get("formation") or []
+    troles = tactic_roles(state)
+    young = int(state.cfg.get("retrain_max_age") or 0)
     ind = {int(k): v for k, v in (state.context.get("individual") or {}).items()}
-    retrain = {r["uid"]: r for r in retraining_overview(state) if r.get("worth")}
-    rows, missing = [], []
+    planned = {}
+    for t in state.depth()["teams"]:
+        for sl in t["slots"]:
+            for rr in DROLES:
+                c = sl.get(rr)
+                if c and c["uid"] not in planned:
+                    planned[c["uid"]] = (sl["index"], f"depth chart: {t['label']} {sl['slot']} {rr}")
+    managed = set(int(u) for u in ((state.cfg.get("position_training") or {}).get("managed") or []))
+    cache, rows, missing = {}, [], []
+    bars, bars_r = {}, {}                             # per formation slot: weakest peak the depth chart plans there
+    for u, (i, _) in planned.items():
+        q = state.by_uid.get(u)
+        if q is None:
+            continue
+        v = peak_points(q, form[i], cache)
+        if i not in bars or v < bars[i]:
+            bars[i], bars_r[i] = v, scale.rating(v, slot_position(form[i]))
+    # Players outside the depth chart: one joint assignment to PIPELINE extra places per formation slot (so they
+    # don't all chase the same weak slot), scored by peak there; a slot still to learn only up to retrain_max_age
+    # and at LEARN_COST.
+    from .depth import hungarian_max, NO
+    pool = [p for p in state.players if p.uid in ind and not p.loan_club and p.uid not in planned]
+    seats = [i for i in range(len(form)) for _ in range(PIPELINE)]
+    def seat_score(p, i):
+        pos = slot_position(form[i])
+        if (pos == "GK") != bool(p.is_gk) or pos not in RL.ROLES:
+            return NO
+        if p.prof(pos) >= 15:
+            return peak_points(p, form[i], cache)
+        if (p.age or 99) > young:
+            return NO
+        return peak_points(p, form[i], cache) - LEARN_COST
+    extra = {}
+    if seats and pool:
+        m = [[seat_score(p, i) for p in pool] for i in seats]
+        pad = max(0, len(seats) - len(pool))
+        m = [row + [NO / 2] * pad for row in m]
+        pick = hungarian_max(m)
+        for row, i in enumerate(seats):
+            j = pick[row]
+            if j < len(pool) and m[row][j] > NO / 2:
+                extra[pool[j].uid] = i
     for p in state.players:
         cur = (ind.get(p.uid) or {})
         if p.uid not in ind or p.loan_club:
             continue
         pt = cur.get("position_training")
-        r = retrain.get(p.uid)
-        if r:
-            pos, why = r["target"], f"retraining worth it: {r.get('effect') or '+' + str(r.get('gain'))}"
-        else:
-            nat = p.best_positions(15)
-            pos = RL.CODE_POS.get((pt or {}).get("pos")) or (nat[0] if nat else None)
-            why = "keep his current training" if pt else "his best natural position"
-        if pos not in RL.ROLES:
+        ok = [i for i, s_ in enumerate(form) if (slot_position(s_) == "GK") == bool(p.is_gk)
+              and slot_position(s_) in RL.ROLES]
+        if not ok:
             continue
-        role, duty = RL.default_role(pos, pt)
+        idx = None
+        if p.uid in planned and planned[p.uid][0] in ok:
+            idx, why = planned[p.uid]
+        if idx is None and p.uid in extra:
+            idx = extra[p.uid]
+            pos_ = slot_position(form[idx])
+            why = (f"next in line: peak {scale.rating(peak_points(p, form[idx], cache), pos_)}"
+                   + (f" vs {bars_r[idx]} of the weakest planned" if idx in bars_r else "")
+                   + ("" if p.prof(pos_) >= 15 else ", still to learn"))
+        if idx is None:                               # no place in the pipeline: his best natural slot
+            nat = [i for i in ok if p.prof(slot_position(form[i])) >= 15] or ok
+            idx = max(nat, key=lambda i: peak_points(p, form[i], cache) - bars.get(i, 0.0))
+            why = "no place in the plan: his best natural slot of your formation"
+        pos = slot_position(form[idx])
+        role, duty = troles[idx]
         row = {"uid": p.uid, "name": p.name, "age": p.age, "team": p.team, "positions": p.best_positions(15),
+               "managed": p.uid in managed, "slot": form[idx], "slot_index": idx,
                "current": (pt or {}).get("what"), "pos": pos, "role": role, "duty": duty, "why": why,
                "proposal": RL.describe(pos, role, duty), "has_slot": bool(pt),
+               "current_pos": RL.CODE_POS.get((pt or {}).get("pos")),
+               "natural": [x for x in RL.ROLES if p.prof(x) >= 20],
+               # a position change is safe only between two positions he is natural (20) in; else only FM can do it
+               "in_fm": bool(pt) and RL.CODE_POS.get(pt.get("pos")) != pos
+                        and not (p.prof(RL.CODE_POS.get(pt.get("pos")) or pos) >= 20 and p.prof(pos) >= 20),
                "same": bool(pt) and RL.describe(pos, role, duty) == pt.get("what")}
         (rows if pt else missing).append(row)
     rows.sort(key=lambda r: (r["same"], r["team"] or "", r["name"]))
     return {"rows": rows, "missing": missing, "roles": RL.ROLES,
-            "duties": {r: RL.duties(r) for rs in RL.ROLES.values() for r in rs}}
+            "duties": {r: RL.duties(r) for rs in RL.ROLES.values() for r in rs},
+            "tactic_saved": len(state.cfg.get("tactic_roles") or []) == len(form),
+            "tactic": [{"slot": s_, "pos": slot_position(s_), "role": troles[i][0], "duty": troles[i][1]}
+                       for i, s_ in enumerate(form)]}
 
 
 
@@ -806,7 +940,11 @@ def selection_plan(state: State, kind: str, apply: bool) -> dict:
     row_of = dict(live["squad"])
     uid_of = {r: u for u, r in live["squad"]}
     starters = [state.by_uid.get(uid_of.get(i)) for i in live["selection"]["ids"][:11]]
-    layout = minutes.slot_layout(state.cfg["formation"], starters)
+    fixed = state.cfg.get("selection_layout") or []
+    if sorted(fixed) == sorted(state.cfg["formation"][:11]):
+        layout = list(fixed)          # FM's own slot order of your tactic (Settings), verified in FM's UI
+    else:
+        layout = minutes.slot_layout(state.cfg["formation"], starters)
     # pool: FM's squad of that team; the depth chart's players of the team (starters, backups) come first
     from .depth import ROLES
     chart_team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
@@ -816,7 +954,9 @@ def selection_plan(state: State, kind: str, apply: bool) -> dict:
         first = next((t for t in state.depth()["teams"] if t["key"] == "first"), None)
         in_first = {c["uid"] for sl in (first or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
         big = {t["uid"] for t in talents_view(state) if (t.get("gain") or 0) >= settings.threshold(state.cfg, "big_talent_gain")}
-        pool = [p for p in pool if p.uid not in in_first or p.uid in big]
+        # only players FM also has in the first-team squad: someone the depth chart wants up there but who sits in
+        # the B team's squad in FM plays nowhere otherwise (Squad moves lists him to move up)
+        pool = [p for p in pool if p.uid not in in_first or p.uid in big or "first" not in (p.fm_teams or [])]
     rooms = {}
     for p in pool:
         pk = state.ix(p).get("pk")
@@ -1009,6 +1149,7 @@ def make_handler(state: State):
                         "club": state.context.get("club"), "club_id": state.context.get("club_id"),
                         "manager": state.context.get("manager"),
                         "finances": state.context.get("finances") or {},
+                        "board": state.context.get("board") or [],
                         "shortlists": list((state.context.get("shortlists") or {}).keys()),
                         "own": len(state.own), "first_team": len(state.first_team),
                         "config": state.cfg, "alerts": analysis.alert_settings(state.cfg),
@@ -1038,6 +1179,9 @@ def make_handler(state: State):
                     return self._json(res)
                 if p == "talents":
                     return self._json(talents_view(state))
+                if p == "squadmoves":
+                    from . import squadplan
+                    return self._json(squadplan.squad_moves(state))
                 if p == "squadplan":
                     from . import squadplan
                     return self._json(squadplan.plan(state, talents_view(state)))
@@ -1253,11 +1397,26 @@ def make_handler(state: State):
                         except writer.WriteError as e:
                             res.append({"name": lst["name"], "error": str(e)})
                     return self._json({"results": res})
+                if u.path == "/api/positiontraining/managed":  # body {uids: [...], on: bool}
+                    pt = dict(state.cfg.get("position_training") or {})
+                    cur = set(int(x) for x in (pt.get("managed") or []))
+                    uids = {int(x) for x in body.get("uids") or []}
+                    cur = (cur | uids) if body.get("on") else (cur - uids)
+                    pt["managed"] = sorted(cur)
+                    state.cfg["position_training"] = pt
+                    store.save_config(state.cfg)
+                    if body.get("on") and body.get("apply_now"):
+                        auto_position_training(state)
+                    return self._json({"managed": pt["managed"], "result": state.live.get("auto_position_training")})
                 if u.path == "/api/write/positiontraining":    # body {uid, pos, role, duty}
                     from . import roles as RL
                     from .memory import writer
                     key = RL.pack_key(RL.POS_CODE[body["pos"]], RL.ROLE_CODE[body["role"]], RL.DUTY_CODE[body["duty"]])
-                    res = writer.set_position_training([{"uid": int(body["uid"]), "key": key}])[0]
+                    pl = state.by_uid.get(int(body["uid"]))
+                    cur = RL.CODE_POS.get((((state.context.get("individual") or {}).get(str(body["uid"])) or {})
+                                           .get("position_training") or {}).get("pos"))
+                    safe = bool(pl and cur and pl.prof(cur) >= 20 and pl.prof(body["pos"]) >= 20)
+                    res = writer.set_position_training([{"uid": int(body["uid"]), "key": key, "allow_pos": safe}])[0]
                     if res["ok"]:
                         ent = state.context.setdefault("individual", {}).setdefault(str(body["uid"]), {})
                         ent["position_training"] = {"key": key, "what": RL.describe(body["pos"], body["role"], body["duty"]),

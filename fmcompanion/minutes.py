@@ -22,15 +22,23 @@ BENCH = 7                   # substitutes written (FM's smallest bench in your c
 MIN_PROF = depth.MIN_PROFICIENCY
 
 
+CA_ROOM_FULL = 20.0         # CA points below his growth cap that count as "fully growing"
+
+
 def need(p: Player, room: float) -> float:
-    """0..1: growth still to come (room in rating points, 8+ = full) x the month's missing match points."""
+    """0..1: growth still to come x the month's missing match points. Growth = the larger of the rating room (8+
+    points = full) and the CA room below his cap (20+ = full): FM's development turns match points into CA whether
+    or not the model rates the attributes it lands on (Vasco Hugo: CA 144 of 174, rating room only 2.9)."""
     deficit = max(0.0, FULL_POINTS - float(p.match_points or 0)) / FULL_POINTS
-    return min(1.0, max(0.0, room) / 8.0) * deficit
+    ca_room = (p.ca_limit - p.ca) if (p.ca_limit is not None and p.ca is not None) else 0
+    growth = max(min(1.0, max(0.0, room) / 8.0), min(1.0, max(0, ca_room) / CA_ROOM_FULL))
+    return growth * deficit
 
 
 def slot_layout(formation: list[str], starters: list[Optional[Player]]) -> list[str]:
-    """The formation slot each of the selection's 11 starter positions stands for: the occupants (picked by you
-    in FM) are matched to the formation by familiarity. An empty position takes what is left, in order."""
+    """Fallback when Settings has no slot order: the formation slot each of the selection's 11 starter positions
+    stands for, guessed by matching the occupants to the formation by familiarity. Unreliable once the app has
+    written the selection itself (it then reads back its own guess), so Settings' "selection_layout" wins."""
     slots = list(formation[:11])
     score = [[(p.prof(s) if p is not None else 0.0) for s in slots] for p in starters[:11]]
     pick = hungarian_max(score) if score else []
