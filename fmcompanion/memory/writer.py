@@ -262,25 +262,39 @@ def set_position_training(changes: list[dict]) -> list[dict]:
     """changes: [{uid, key}] -> overwrite the s16 key of each player's training-target record. Only players who
     already have a target (set one once in FM) can be changed: a new record would need an allocation.
 
-    The position is changed only with c["allow_pos"] (the caller checked that the player is natural, 20, at both
-    the old and the new position): every record moved between two natural positions survived (6 of 6, e.g.
-    Widdrington DC <-> DM), but a record of a position he was still learning, moved elsewhere, was dropped by FM
-    within days (138 of 165, 2026-11-14). Such a change has to be made in FM."""
+    A position change (c["familiarity"] = his familiarity at the new position) rewrites the whole 0x18-byte record
+    the way FM's UI starts a new one. Only rewriting the key kept the old dates and familiarity, and FM dropped 138
+    of 165 such records within days (2026-11-14). c["allow_pos"] without familiarity keeps the old key-only write
+    for moves between two natural positions (6 of 6 survived)."""
     reader, src, t = _session()
     w = FMWriter(src)
     live = position_training(t)
+    today = reader.game_date()
+    packed = (today.year << 16) | today.timetuple().tm_yday if today else NO_DATE
     out = []
     for c in changes:
         v = live.get(c["uid"])
         if not v or not v["addr"]:
             out.append({**c, "ok": False, "error": "no position training yet — set any position once in FM"})
             continue
-        if (c["key"] & 0x3F) != (v["key"] & 0x3F) and not c.get("allow_pos"):
-            out.append({**c, "ok": False, "error": "position change: set the new position in FM (the app only "
-                                                   "changes role and duty; FM drops a record moved to another position)"})
+        moved = (c["key"] & 0x3F) != (v["key"] & 0x3F)
+        if moved and c.get("familiarity") is None and not c.get("allow_pos"):
+            out.append({**c, "ok": False, "error": "position change needs the player's familiarity at the new position"})
             continue
         try:
-            w.write(v["addr"], struct.pack("<h", c["key"]), struct.pack("<h", v["key"]), f"position training {c['uid']}")
+            if moved and c.get("familiarity") is not None:
+                # a fresh record like the one FM's UI writes (Maldonado, 2026-11-15, docs/re/position-training.md):
+                # dates = today, counters 0, +0x12 = 0x053B, +0x14..+0x16 = familiarity at the new position. With the
+                # old dates kept FM ended the training as "no further progress" (> 91 days since +0x06).
+                old = src.read(v["addr"], 0x18)
+                fam = max(1, min(20, int(round(c["familiarity"]))))
+                rec = bytearray(old)
+                struct.pack_into("<hIIhhhhH", rec, 0, c["key"], packed, packed, max(1, 4 * fam - 38), 0, 0, 0, 0x053B)
+                rec[0x14:0x17] = bytes([fam, fam, fam])
+                rec[0x17] = 0
+                w.write(v["addr"], bytes(rec), old, f"position training record {c['uid']}")
+            else:
+                w.write(v["addr"], struct.pack("<h", c["key"]), struct.pack("<h", v["key"]), f"position training {c['uid']}")
             out.append({**c, "ok": True, "from": v["what"]})
         except WriteError as e:
             out.append({**c, "ok": False, "error": str(e)})

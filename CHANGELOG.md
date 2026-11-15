@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.2
+
+- The overview shows why there is no data: the failed read's error (only FM24 24.4.2 on Steam is supported), or a
+  hint when no player of your club was found.
+- Position training: a move to a new position is written as a fresh training record like FM's own screen, so the
+  app can manage positions players are still learning.
+- National team page (nation from Settings → Alerts): 23-man squad in your club's formation, all-rounder options,
+  two talents per position and retraining hints for your own players. Eligibility from real citizenships and
+  senior caps.
+- Wing-back weights measured in the harness (T21): attacking attributes are worth ~0 at wing-back, physical ones most.
+- Youth shortlist also counts positions a player could learn (3 rating points over the threshold).
+- Players of your alert nation get a milder rule before landing on the transfer list.
+
 ## 0.10.1
 
 - Alerts: the nation with its own thresholds is a setting (e.g. the national team you coach), off by default; its

@@ -529,7 +529,7 @@ def auto_position_training(state: State) -> None:
         from . import roles as RL
         from .memory import writer
         ch = [{"uid": r["uid"], "key": RL.pack_key(RL.POS_CODE[r["pos"]], RL.ROLE_CODE[r["role"]], RL.DUTY_CODE[r["duty"]]),
-               "allow_pos": r["current_pos"] != r["pos"]}
+               "familiarity": r["familiarity"] if r["current_pos"] != r["pos"] else None}
               for r in position_training_view(state)["rows"] if r["uid"] in managed and not r["same"] and not r["in_fm"]]
         res = writer.set_position_training(ch) if ch else []
         state.live["auto_position_training"] = {"at": time.time(), "set": sum(r["ok"] for r in res),
@@ -914,9 +914,8 @@ def position_training_view(state: State) -> dict:
                "proposal": RL.describe(pos, role, duty), "has_slot": bool(pt),
                "current_pos": RL.CODE_POS.get((pt or {}).get("pos")),
                "natural": [x for x in RL.ROLES if p.prof(x) >= 20],
-               # a position change is safe only between two positions he is natural (20) in; else only FM can do it
-               "in_fm": bool(pt) and RL.CODE_POS.get(pt.get("pos")) != pos
-                        and not (p.prof(RL.CODE_POS.get(pt.get("pos")) or pos) >= 20 and p.prof(pos) >= 20),
+               "familiarity": p.prof(pos),                     # at the proposed position: a move rewrites the record
+               "in_fm": False,
                "same": bool(pt) and RL.describe(pos, role, duty) == pt.get("what")}
         (rows if pt else missing).append(row)
     rows.sort(key=lambda r: (r["same"], r["team"] or "", r["name"]))
@@ -1076,6 +1075,151 @@ def any_xi(state: State, q: dict, form: list[str]) -> dict:
     return res
 
 
+TALENT_MAX_AGE = 21
+ALLROUND_MARGIN = 5.0     # all-rounders: within this many rating points of the backup in a position
+
+
+def national_squad(state: State, q: dict) -> dict:
+    """National team squad in your club's formation: per slot a starter and a backup (best today, natural or
+    accomplished there, familiarity >= 15), a third keeper, and for tournaments three all-rounders (good in the most
+    positions of the formation). Nation: q["nation"], else Settings → Alerts → Nation."""
+    from .lineup import hungarian_max
+    from .depth import NO
+    form = state.cfg.get("formation") or []
+    nation = (q.get("nation") or analysis.national(analysis.alert_settings(state.cfg)) or "").strip()
+    if not nation or len(form) != 11:
+        return {"error": "set a nation (Settings → Alerts → Nation) and your formation first", "nation": nation}
+    pool = [p for p in state.players if analysis.eligible(p, nation) and not p.injured]
+    pool = sorted(pool, key=lambda p: -state.meta_now(p))[:400]          # the strongest are enough to choose from
+    def score(p, slot):
+        if (slot_position(slot) == "GK") != bool(p.is_gk) or p.prof(slot) < 15:
+            return NO
+        return slot_score(p, slot, matchday=False)
+    gk = next((i for i, x in enumerate(form) if slot_position(x) == "GK"), 0)
+    by_slot: dict = {}
+    taken: set = set()
+    # starters first (the best XI), then one backup per slot and the third keeper from the rest
+    for seats in ([(i, 0) for i in range(len(form))], [(i, 1) for i in range(len(form))] + [(gk, 2)]):
+        cand = [p for p in pool if p.uid not in taken]
+        if not cand:
+            break
+        m = [[score(p, form[i]) for p in cand] for i, _ in seats]
+        pad = max(0, len(seats) - len(cand))
+        m = [row + [NO / 2] * pad for row in m]
+        pick = hungarian_max(m)
+        for r, (i, k) in enumerate(seats):
+            j = pick[r]
+            if j < len(cand) and m[r][j] > NO / 2:
+                by_slot.setdefault(i, []).append((m[r][j], cand[j], k))
+                taken.add(cand[j].uid)
+    def card(p, slot, pts=None):
+        pos = slot_position(slot)
+        return {"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "positions": p.best_positions(15),
+                "rating": scale.rating(pts if pts is not None else slot_score(p, slot, matchday=False), pos),
+                "own": p.own, "injured": p.injured}
+    rows, used = [], set()
+    for i, slot in enumerate(form):
+        got = sorted(by_slot.get(i, []), key=lambda t: t[2])
+        for pts, p, k in got:
+            role = ["starter", "backup", "3rd keeper"][k]
+            rows.append({"slot": slot, "index": i, "role": role, **card(p, slot, pts)})
+            used.add(p.uid)
+    # all-rounders: in how many different formation positions he is at least as good as that position's backup
+    backup = {}
+    for r in rows:
+        if r["role"] == "backup":
+            pos = slot_position(r["slot"])
+            backup[pos] = min(backup.get(pos, 999.0), r["rating"])
+    allround = []
+    for p in pool:
+        if p.uid in used or p.is_gk:
+            continue
+        good = {}
+        for slot in dict.fromkeys(form):
+            pos = slot_position(slot)
+            if pos == "GK" or p.prof(slot) < 15 or pos in good:
+                continue
+            v = scale.rating(slot_score(p, slot, matchday=False), pos)
+            if v >= backup.get(pos, 0.0) - ALLROUND_MARGIN:   # close to the backup there
+                good[pos] = v
+        if len(good) >= 2:
+            allround.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "own": p.own,
+                             "positions": p.best_positions(15), "covers": good,
+                             "score": round(sum(sorted(good.values(), reverse=True)[:3]), 1)})
+    allround.sort(key=lambda r: (-len(r["covers"]), -r["score"]))
+    # talents: per position of the formation the two eligible players up to TALENT_MAX_AGE with the highest peak there
+    # (natural or accomplished, familiarity 15+), outside the 23
+    from .depth import peak_points
+    young = [p for p in state.players if analysis.eligible(p, nation) and (p.age or 99) <= TALENT_MAX_AGE
+             and p.uid not in used]
+    cache: dict = {}
+    talents = []
+    for slot in dict.fromkeys(form):
+        pos = slot_position(slot)
+        if any(t["position"] == pos for t in talents):
+            continue
+        cand = [(peak_points(p, slot, cache), p) for p in young
+                if (pos == "GK") == bool(p.is_gk) and p.prof(slot) >= 15]
+        cand = [c for c in cand if c[0] > NO / 2]
+        cand.sort(key=lambda c: -c[0])
+        for pts, p in cand[:2]:
+            talents.append({"position": pos, "uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "own": p.own,
+                            "positions": p.best_positions(15), "peak": scale.rating(pts, pos),
+                            "now": scale.rating(slot_score(p, slot, matchday=False), pos)})
+    # retraining: your own eligible players who'd make the squad in a slot they'd still have to learn (familiarity
+    # 18 after FM's one-off cut, rca.learned_points) — now (beats that slot's backup) or at their peak (beats its starter)
+    from .rca import after_cut, learned_points
+    from .development import _learn_matches
+    from .squadplan import RETRAIN_MARGIN as squadplan_margin
+    by_pos: dict = {}
+    for r in rows:
+        if r["role"] in ("starter", "backup"):
+            by_pos.setdefault(slot_position(r["slot"]), {}).setdefault(r["role"], []).append(r)
+    retrain = []
+    starters = {r["uid"] for r in rows if r["role"] == "starter"}
+    for p in state.own:
+        if not analysis.eligible(p, nation) or p.injured or p.uid in starters:
+            continue                                 # a starter already plays; moving him adds nothing
+        if _learn_matches(p.growth_age or p.age or 25) >= 100:
+            continue                                 # too old to learn a position in reasonable time
+        best = None
+        cut = None
+        nat = [x for x in dict.fromkeys(form) if p.prof(x) >= 15 and (slot_position(x) == "GK") == bool(p.is_gk)]
+        nat_now = max((slot_score(p, x, matchday=False) for x in nat), default=NO)
+        nat_peak = max((peak_points(p, x, cache) for x in nat), default=NO)
+        for slot in dict.fromkeys(form):
+            pos = slot_position(slot)
+            if (pos == "GK") != bool(p.is_gk) or p.prof(slot) >= 15 or pos not in by_pos:
+                continue
+            cut = cut or after_cut(p)
+            now_pts, peak_pts = learned_points(p, slot, cut_player=cut), peak_points(p, slot, cache)
+            if now_pts <= nat_now and peak_pts <= nat_peak:
+                continue                             # his own positions are worth more (league points compare)
+            now = scale.rating(now_pts, pos)
+            peak = scale.rating(peak_pts, pos)
+            back = min(x["rating"] for x in by_pos[pos].get("backup", by_pos[pos].get("starter", [])))
+            start = min(x["rating"] for x in by_pos[pos].get("starter", []))
+            why = None
+            m = squadplan_margin                     # learned ratings must win clearly (squadplan.RETRAIN_MARGIN)
+            if now > start + m:
+                why = f"starter once learned ({now:.1f} vs {start:.1f})"
+            elif now > back + m:
+                why = f"backup once learned ({now:.1f} vs {back:.1f})"
+            elif peak > start + m:
+                why = f"starter at his peak ({peak:.1f} vs {start:.1f})"
+            if why and (best is None or now > best["now"]):
+                best = {"uid": p.uid, "name": p.name, "age": p.age, "positions": p.best_positions(15), "target": pos,
+                        "familiarity": p.prof(slot), "now": now, "peak": peak, "why": why,
+                        "in_squad": p.uid in used, "learn_matches": _learn_matches(p.growth_age or p.age or 25)}
+        if best:
+            retrain.append(best)
+    retrain.sort(key=lambda r: -r["now"])
+    return {"nation": nation, "formation": form, "squad": rows, "allrounders": allround[:10], "talents": talents,
+            "retrain": retrain,
+            "talent_max_age": TALENT_MAX_AGE,
+            "candidates": len(pool), "note": "ratings today in that slot (familiarity and weak foot included)"}
+
+
 def rated_plan(rows: list[dict], by_uid: dict) -> list[dict]:
     """Development plan in rating points (each player on his own position's scale)."""
     for r in rows:
@@ -1151,6 +1295,7 @@ def make_handler(state: State):
                         "manager": state.context.get("manager"),
                         "finances": state.context.get("finances") or {},
                         "board": state.context.get("board") or [],
+                        "problems": state.context.get("problems") or [],
                         "shortlists": list((state.context.get("shortlists") or {}).keys()),
                         "own": len(state.own), "first_team": len(state.first_team),
                         "config": state.cfg, "alerts": analysis.alert_settings(state.cfg),
@@ -1201,6 +1346,8 @@ def make_handler(state: State):
                     return self._json(friendlies_view(state))
                 if p == "retraining":
                     return self._json(retraining_overview(state))
+                if p == "national":
+                    return self._json(national_squad(state, q))
                 if p == "xi/any":
                     return self._json(any_xi(state, q, form))
                 if p == "season":
@@ -1416,8 +1563,8 @@ def make_handler(state: State):
                     pl = state.by_uid.get(int(body["uid"]))
                     cur = RL.CODE_POS.get((((state.context.get("individual") or {}).get(str(body["uid"])) or {})
                                            .get("position_training") or {}).get("pos"))
-                    safe = bool(pl and cur and pl.prof(cur) >= 20 and pl.prof(body["pos"]) >= 20)
-                    res = writer.set_position_training([{"uid": int(body["uid"]), "key": key, "allow_pos": safe}])[0]
+                    fam = pl.prof(body["pos"]) if (pl and cur != body["pos"]) else None
+                    res = writer.set_position_training([{"uid": int(body["uid"]), "key": key, "familiarity": fam}])[0]
                     if res["ok"]:
                         ent = state.context.setdefault("individual", {}).setdefault(str(body["uid"]), {})
                         ent["position_training"] = {"key": key, "what": RL.describe(body["pos"], body["role"], body["duty"]),

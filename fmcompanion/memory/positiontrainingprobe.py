@@ -61,7 +61,50 @@ def records(src, ctx, player: int) -> list[dict]:
     return out
 
 
+def snapshot(src, ctx, player: int) -> list[tuple]:
+    """Holder, vector header and the 0x18 raw bytes of every record (for before/after diffs)."""
+    holder = src.u64(player + PLAYER_POSITION_RECORDS)
+    out = [("holder", holder, bytes(src.read(holder, 0x18) or b"").hex(" ") if holder else "")]
+    for r in (ctx._vec(holder, 64) if holder else []):
+        out.append((hex(r), bytes(src.read(r, 0x18) or b"").hex(" ")))
+    return out
+
+
+def watch(uids: list[int], seconds: float = 600, interval: float = 0.3) -> None:
+    """Poll the records of the given players and print every change in full (read-only).
+
+    python -m fmcompanion.memory.positiontrainingprobe watch <uid> [<uid> ...]
+    Change the position in FM's UI while it runs; each change prints the old and new raw records.
+    """
+    import time
+    src = Win32Process()
+    rd = L.FM24Reader(src, log=lambda *a: None).resolve()
+    ctx = FM24Context(rd)
+    want = set(uids)
+    players = {src.u32(p + L.H_UID): p - L.PERSON_IN_PLAYER for p in rd.person_pointers() if src.u32(p + L.H_UID) in want}
+    last = {u: snapshot(src, ctx, pl) for u, pl in players.items()}
+    for u, snap in last.items():
+        print(f"{u} initial:", flush=True)
+        for row in snap:
+            print("   ", *row, flush=True)
+    end = time.time() + seconds
+    while time.time() < end:
+        for u, pl in players.items():
+            cur = snapshot(src, ctx, pl)
+            if cur != last[u]:
+                print(time.strftime("%H:%M:%S"), u, "CHANGED", flush=True)
+                for row in last[u]:
+                    print("  old", *row, flush=True)
+                for row in cur:
+                    print("  new", *row, flush=True)
+                last[u] = cur
+        time.sleep(interval)
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["watch"]:
+        watch([int(a) for a in sys.argv[2:]])
+        return
     src = Win32Process()
     rd = L.FM24Reader(src, log=lambda *a: None).resolve()
     ctx = FM24Context(rd)

@@ -63,8 +63,11 @@ H_PERSONALITY = 0x78              # 8 x u8 1..20, unverified (Squad Analyzer)
 H_CONTRACT = 0xC8                 # -> contract (+0x10 team, +0x18 weekly wage GBP)
 # Live-verified on the FC Salzburg save (2037-09-01) against FM's UI; old-project offsets were hints only.
 H_NATION = 0x70                   # -> NATION (+0x18 name, +0x28 three-letter code)
-H_NATIONALITIES = 0x80            # -> {begin, end} of 0x20-byte records: +0 NATION, +0x0A relation type
-NATIONALITY_CITIZEN = 8           # relation type of a citizenship ("Morocco, France" matched the UI)
+H_NATIONALITIES = 0x80            # -> {begin, end} of 0x10-byte relation records: +0 NATION, +0x0A kind, +0x0B subkind
+NATIONALITY_CITIZEN = 8           # kind: a relation to a nation (docs/re/nationality.md)
+CITIZEN_SUBKIND = 0x09            # subkind: a real extra citizenship (0x46 is only a tie, e.g. every foreigner at an
+                                  # Austrian club has an Austria 0x46 record)
+H_CAPS = 0x164                    # u8 senior caps, youth caps, senior goals, youth goals (UI-matched: Ivanovic 47/1)
 NATION_NAME, NATION_CODE = 0x18, 0x28
 C_EXPIRES = 0x40                  # FULL_CONTRACT: packed contract end date (UI-matched)
 # FULL_CONTRACT +0x60: vector of 8-byte clause/bonus records {i32 value, u16 arg, u16 type} (found 2026-11-12 by
@@ -328,19 +331,30 @@ class FM24Reader:
             cache[obj] = (self.string(self.src.u64(obj + NATION_NAME)) or None) if ok else None
         return cache[obj]
 
-    def second_nation(self, person: int, primary: Optional[int]) -> Optional[str]:
+    def citizenships(self, person: int, primary: Optional[int]) -> list[str]:
+        """Real extra citizenships (kind 8, subkind 0x09 records of Person+0x80), main nation excluded."""
         holder = self.src.u64(person + H_NATIONALITIES)
         b, e = (self.src.u64(holder), self.src.u64(holder + 8)) if holder else (None, None)
-        if not b or not e or e <= b or e - b > 0x400 or (e - b) % 0x20:
-            return None
+        if not b or not e or e <= b or e - b > 0x800 or (e - b) % 0x10:
+            return []
         raw = self.src.read(b, e - b) or b""
-        for i in range(0, len(raw), 0x20):
+        out = []
+        for i in range(0, len(raw) - 0x0B, 0x10):
             nat = struct.unpack_from("<Q", raw, i)[0]
-            if raw[i + 0x0A] == NATIONALITY_CITIZEN and nat and nat != primary:
+            if raw[i + 0x0A] == NATIONALITY_CITIZEN and raw[i + 0x0B] == CITIZEN_SUBKIND and nat and nat != primary:
                 name = self.nation(nat)
-                if name:
-                    return name
-        return None
+                if name and name not in out:
+                    out.append(name)
+        return out
+
+    def second_nation(self, person: int, primary: Optional[int]) -> Optional[str]:
+        c = self.citizenships(person, primary)
+        return c[0] if c else None
+
+    def caps(self, person: int) -> tuple[int, int]:
+        """(senior caps, senior goals) for his national team."""
+        head = self.src.read(person + H_CAPS, 4) or bytes(4)
+        return head[0], head[2]
 
     def club_finances(self, club: int) -> dict:
         fin = self.src.u64(club + CLUB_FINANCE)
@@ -495,6 +509,8 @@ class FM24Reader:
         nat_ptr = struct.unpack_from("<Q", blob, h + H_NATION)[0]
         value = u32(P_TRANSFER_VALUE)
         injury_until = self.injury_until(base, struct.unpack_from("<Q", blob, P_INJURIES)[0], today)
+        cits = self.citizenships(person, nat_ptr)
+        caps_goals = self.caps(person)
         interest = []
         ib, ie = struct.unpack_from("<QQ", blob, P_INTEREST)
         if ib and ib < ie and ie - ib <= 4 * 200 and (ie - ib) % 4 == 0:
@@ -518,7 +534,9 @@ class FM24Reader:
             "wage": wage, "contract_expires": expires,
             "release_clause": release.get(CLAUSE_RELEASE), "release_clause_foreign": release.get(CLAUSE_RELEASE_FOREIGN),
             "transfer_listed": bool(status & 1), "loan_listed": bool(status & 2), "status_flags": status,
-            "nation": self.nation(nat_ptr), "second_nation": self.second_nation(person, nat_ptr),
+            "nation": self.nation(nat_ptr), "second_nation": (cits[0] if cits else None), "citizenships": cits,
+            # FM lists the nation he plays for as his main nationality; senior caps bind him to it (docs/re/nationality.md)
+            "caps": caps_goals[0], "declared_nation": self.nation(nat_ptr) if caps_goals[0] > 0 else None,
             "club_id": club_id, "loan_club": loan_club,
             "date_of_birth": born.isoformat() if born else None,
             "readiness_fresh": fresh,

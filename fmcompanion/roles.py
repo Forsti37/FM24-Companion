@@ -83,3 +83,4 @@ def default_role(pos: str, current: Optional[dict] = None) -> tuple[str, str]:
     r = ROLES[pos][0]
     ds = duties(r)
     return r, ("Support" if "Support" in ds else ds[0])
+

@@ -20,7 +20,7 @@ FULL_POINTS = 125          # match points a month for full development (harness)
 FUTURE_MARGIN = 0.0        # rating points a player's best must clear the weakest place-holder by to be kept
 
 
-def _weakest(chart: dict) -> dict[tuple[str, str], tuple[float, str]]:
+def _weakest(chart: dict, today_only: bool = False) -> dict[tuple[str, str], tuple[float, str]]:
     """(team key, position) -> (lowest rating held there, who) over starters and backups. A place-holder counts
     with the mean of today and his own peak (he grows too; the user chose this middle setting, 2026-11-14:
     ~240 of ~600 contracted players become sell candidates); the U18 team with its peak."""
@@ -32,7 +32,9 @@ def _weakest(chart: dict) -> dict[tuple[str, str], tuple[float, str]]:
                 if not c:
                     continue
                 now, pk = c.get("now"), c.get("peak")
-                if t["key"] == "u18":
+                if today_only and t["key"] != "u18":
+                    v = now
+                elif t["key"] == "u18":
                     v = pk if pk is not None else now
                 else:
                     vals = [x for x in (now, pk) if x is not None]
@@ -83,6 +85,9 @@ def plan(state, talents: list[dict]) -> dict:
     renew_months = T("renew_months")
     horizon = today + timedelta(days=int(renew_months * 30.4))
     sell, fading, renew, loans, youth, loan_out = [], [], [], [], [], []
+    from . import analysis
+    alerts = analysis.alert_settings(state.cfg)
+    weakest_now = _weakest(chart, today_only=True) if analysis.national(alerts) else {}
     for p in state.own:
         now = state.meta_now(p)
         t = tal.get(p.uid)
@@ -92,6 +97,12 @@ def plan(state, talents: list[dict]) -> dict:
                 "wage": p.wage, "contract_expires": p.contract_expires, "team": p.team, "loan_club": p.loan_club,
                 "depth": places, "youth_contract": p.first_pro_age is None, "injured": p.injured}
         future = None if places else _future(p, t, now, weakest, labels)
+        if not places and not future and analysis.is_national(p, alerts):
+            # players of your alert nation (the national team you coach) get the milder rule: kept while their peak
+            # beats the weakest place-holder's rating *today*
+            future = _future(p, t, now, weakest_now, labels)
+            if future:
+                future = f"{analysis.national(alerts)}: {future}"
         if not places and not future:
             base["reason"] = ("not in the depth chart, and even at his peak not better than the weakest player there "
                               "(counted between today and his own peak)")
@@ -139,12 +150,18 @@ def plan(state, talents: list[dict]) -> dict:
 
 # ---------------------------------------------------------------------------- managed shortlists
 SOON_AGES = (20, 23)
+RETRAIN_MARGIN = 3.0      # a position he'd still have to learn must clear the threshold by this much (rating points):
+                          # learned ratings are less certain, wing-back ones the least (the model's weakest weights
+                          # rated attackers there too high until T21). User chose 3 after the T21 refit (2026-11-15)
+RETRAIN_PREFILTER = 8.0   # U19 list: only players whose natural peak is within this of the lowest threshold get the
+                          # (slower) check of positions they could learn
 
 
 def shortlist_plan(state, targets) -> dict:
     """Who belongs on the two managed shortlists. `targets(q)` = server.transfer_targets (rated rows).
 
-    u19      : players up to the alerts' max age from other clubs whose peak clears your alert threshold.
+    u19      : players up to the alerts' max age from other clubs whose peak clears your alert threshold, in a natural
+               position or in a position of your formation they could still learn.
     upgrades : players from other clubs who would be a starter or the first backup of your first team in the depth
                chart: rated above the first backup in that slot today, or at their peak (against his peak) when
                they're 20-23.
@@ -176,6 +193,12 @@ def shortlist_plan(state, targets) -> dict:
     # same test as the alerts (the index's "hit")
     alerts = state.cfg.get("alerts") or {}
     max_age = int(alerts.get("max_age") or 19)
+    thr_gen = {k: float(v) for k, v in (alerts.get("thresholds") or {}).items() if v is not None}
+    form = state.cfg.get("formation") or []
+    from .depth import peak_points
+    from . import scale
+    from .model import slot_position
+    pcache: dict = {}
     u19 = []
     for p in state.players:
         if p.own or p.age is None or p.age > max_age:
@@ -186,6 +209,30 @@ def shortlist_plan(state, targets) -> dict:
             # nation's own thresholds are for scouting your national team, not for transfers)
             u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": hit[0],
                         "peak": hit[1], "threshold": hit[2], "upgrade": round(hit[1] - hit[2], 1), "value": p.value})
+            continue
+        # a position of your formation he could still learn (familiarity 18 after FM's one-off cut): his peak there
+        # against that position's general threshold; prefiltered on his natural peak to keep this fast
+        pk = state.ix(p).get("pk")
+        if pk is None or not thr_gen or pk < min(thr_gen.values()) - RETRAIN_PREFILTER:
+            continue
+        best = None
+        own_best = max((peak_points(p, x, pcache) for x in dict.fromkeys(form) if p.prof(x) >= 15
+                        and (slot_position(x) == "GK") == bool(p.is_gk)), default=-1e9)
+        for slot in dict.fromkeys(form):
+            pos = slot_position(slot)
+            t_ = thr_gen.get(pos)
+            if t_ is None or (pos == "GK") != bool(p.is_gk) or p.prof(slot) >= 15:
+                continue
+            pts = peak_points(p, slot, pcache)
+            if pts <= own_best:
+                continue          # ratings of different positions aren't comparable; league points are
+            v = scale.rating(pts, pos)
+            if v >= t_ + RETRAIN_MARGIN and (best is None or v - t_ > best[1] - best[2]):
+                best = (pos, v, t_)
+        if best:
+            u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": best[0], "retrain": best[0],
+                        "peak": round(best[1], 1), "threshold": best[2], "upgrade": round(best[1] - best[2], 1),
+                        "value": p.value})
     # the bar per slot: the first team's first backup in the depth chart (today / at his peak); DM DM: the lower one
     bar = {}
     first = next((t for t in state.depth()["teams"] if t["key"] == "first"), None)

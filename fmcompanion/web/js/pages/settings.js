@@ -150,7 +150,7 @@ export function Settings() {
     <${WriteLog}/>
     <div class="card" style="grid-column:1 / -1"><h3>Potential alerts</h3>
       <p class="small mute">An alert (and a Windows notification) fires when a player's projected peak Meta in one of his natural positions reaches that
-        position's threshold. Empty = no alerts for that position. Players of the nation you set (first or second nationality; e.g. the national team you coach) use their own value where you set one.
+        position's threshold. Empty = no alerts for that position. Players of the nation you set (first nationality, or second up to age 21; e.g. the national team you coach) use their own value where you set one.
         Ratings are 0–100 per position (100 = the best player FM allows there); the hints show what the top 1 % / 0.1 % / 0.01 % reach.</p>
       <div class="row">
         <label class="switch"><input type="checkbox" checked=${al.enabled} onChange=${(e) => setAl({ ...al, enabled: e.target.checked })}/>Alerts on</label>

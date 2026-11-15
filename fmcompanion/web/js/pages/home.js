@@ -5,14 +5,29 @@ export function Home() {
   const season = useApi("season");
   const inbox = useApi("inbox");
   const F = s.finances || {};
-  if (!s.game_date) return html`<div class="card"><h2>No data yet</h2>
-    <p>Load your save in FM24, then press <b>Read now</b> (top right). Without the game: run <code>fmc demo</code>.</p></div>`;
+  if (!s.game_date) {
+    const live = s.live || {};
+    const out = live.last_output || "";
+    const failed = /Traceback|Error|error|not found|failed/.test(out);
+    return html`<div class="card"><h2>No data yet</h2>
+      ${live.dumping ? html`<p>Reading the game… (about 30 s on a fast PC)</p>`
+        : live.running ? html`<p>FM24 is running (game date ${live.ram_date}). The app reads the save automatically; you can also press <b>Read now</b> (top right).</p>`
+        : html`<p>Start FM24 and load your save. The app reads it automatically, or press <b>Read now</b> (top right).</p>`}
+      ${failed ? html`<div class="callout"><b>The last read failed.</b> The app supports FM24 <b>24.4.2 on Steam</b> only
+        (other versions or the Game Pass / Epic builds have a different memory layout). Please report the text below.
+        <pre class="out" style="max-height:260px;overflow:auto">${out.slice(-2500)}</pre></div>` : null}
+      ${live.error && !live.running ? html`<p class="small mute">${live.error}</p>` : null}</div>`;
+  }
   const nf = season.data && season.data.next_fixture;
   const alerts = inbox.data ? inbox.data.alerts.filter((a) => !a.seen) : [];
   const batches = inbox.data ? inbox.data.batches : [];
   const unseen = (b) => ["new", "transfers", "ca_jumps", "interest"].reduce((n, k) => n + (b[k] || []).filter((x) => !x.seen).length, 0);
   const issues = season.data ? season.data.training_check.filter((r) => r.issues.length) : [];
-  return html`
+  const noClub = !s.own ? html`<div class="callout" style="margin-bottom:14px"><b>Your club wasn't found in the save.</b>
+    ${s.players ? `${s.players.toLocaleString()} players were read, but none of them is yours. ` : "No players were read. "}
+    The app needs a career save with one human manager employed by a club, on FM24 24.4.2 (Steam).
+    ${(s.problems || []).length ? html`<div class="small" style="margin-top:6px">${s.problems.join(" · ")}</div>` : null}</div>` : null;
+  return html`${noClub}
   <div class="grid g4" style="margin-bottom:14px">
     <div class="card stat"><span>Next match</span>${nf ? html`<b style="font-size:17px">${nf.home ? "vs" : "at"} ${nf.opponent}</b>
       <span>${date(nf.date)} · ${nf.competition} · ${nf.tier}</span>` : html`<b>–</b><span>no fixture read</span>`}</div>

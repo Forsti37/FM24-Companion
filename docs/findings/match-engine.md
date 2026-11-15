@@ -39,6 +39,10 @@ Change one attribute only for the players of one position group (4 / 12 / 20, 10
 - **Centre-backs:** jumping reach is worth 2.1×.
 - **One player 12 → 20 in everything:** AMR +14.7, DC +9.4, DM +8.2, ST +7.9 points a season.
 
+- **Wing-back (T21, one WBR 12 → 20, 10,000 seeds):** everything +8.4 points a season, but attacking attributes alone
+  (crossing, dribbling, finishing, passing, technique …) +0.0, defending +0.6 and physical (pace, acceleration,
+  stamina, work rate, agility, balance, strength) +5.4. A wing-back is worth his legs, not his attacking skills.
+
 The companion therefore weights every attribute per position group (centre-backs, full-backs, central midfield,
 wide, strikers, goalkeepers). The weights are editable in its settings.
 

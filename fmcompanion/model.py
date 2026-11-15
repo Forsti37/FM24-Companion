@@ -75,6 +75,9 @@ class Player:
     dev_age: Optional[int] = None          # exact age on his next development day (from date of birth)
     nation: Optional[str] = None
     second_nation: Optional[str] = None
+    citizenships: list = field(default_factory=list)   # real extra citizenships (docs/re/nationality.md)
+    declared_nation: Optional[str] = None               # main nation once he has senior caps for it
+    caps: Optional[int] = None                          # senior caps
     contract_expires: Optional[str] = None
     release_clause: Optional[int] = None          # GBP, minimum fee release clause (contract +0x60, type 0)
     transfer_listed: bool = False                 # contract +0x4f bit 0

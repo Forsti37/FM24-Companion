@@ -4,6 +4,7 @@ import { Squad } from "./pages/squad.js";
 import { Depth } from "./pages/depth.js";
 import { Talents } from "./pages/talents.js";
 import { Sell, Renew, Moves } from "./pages/squadplan.js";
+import { National } from "./pages/national.js";
 import { PositionTraining } from "./pages/positiontraining.js";
 import { Friendlies } from "./pages/friendlies.js";
 import { BestXI } from "./pages/xi.js";
@@ -45,12 +46,12 @@ function LazyLab() {
 
 const NAV = [
   ["home", "/", "Overview"], ["inbox", "/inbox", "Inbox"], null,
-  ["squad", "/squad", "Squad"], ["depth", "/depth", "Depth chart"], ["talents", "/talents", "Talents"], ["xi", "/xi", "Best XI"], ["dev", "/development", "Development"], ["postrain", "/positiontraining", "Position training"], ["friendly", "/friendlies", "Friendlies"], ["moves", "/moves", "Squad moves"], ["sell", "/sell", "Sell candidates"], ["renew", "/contracts", "Contracts"], null,
+  ["squad", "/squad", "Squad"], ["depth", "/depth", "Depth chart"], ["talents", "/talents", "Talents"], ["xi", "/xi", "Best XI"], ["dev", "/development", "Development"], ["postrain", "/positiontraining", "Position training"], ["friendly", "/friendlies", "Friendlies"], ["moves", "/moves", "Squad moves"], ["sell", "/sell", "Sell candidates"], ["renew", "/contracts", "Contracts"], ["national", "/national", "National team"], null,
   ["search", "/players", "Player search"], ["transfer", "/transfers", "Transfer upgrades"], ["clubs", "/clubs", "Clubs"], null,
   ["lab", "/lab", "Experiments"], ["settings", "/settings", "Settings"],
 ];
 
-const TITLES = { "": "Overview", inbox: "Inbox", squad: "Squad", depth: "Depth chart", talents: "Talents", xi: "Best XI", development: "Development", positiontraining: "Position training", friendlies: "Friendlies", moves: "Squad moves", sell: "Sell candidates", contracts: "Contracts",
+const TITLES = { "": "Overview", inbox: "Inbox", squad: "Squad", depth: "Depth chart", talents: "Talents", xi: "Best XI", development: "Development", positiontraining: "Position training", friendlies: "Friendlies", moves: "Squad moves", sell: "Sell candidates", contracts: "Contracts", national: "National team",
   players: "Player search", transfers: "Transfer upgrades", clubs: "Clubs", club: "Club", player: "Player", settings: "Settings",
   lab: "Experiments" };
 
@@ -98,6 +99,7 @@ function Shell() {
       case "moves": return html`<${Moves}/>`;
       case "sell": return html`<${Sell}/>`;
       case "contracts": return html`<${Renew}/>`;
+      case "national": return html`<${National}/>`;
       case "players": return html`<${Players} query=${r.query}/>`;
       case "transfers": return html`<${Transfers}/>`;
       case "clubs": return html`<${Clubs}/>`;

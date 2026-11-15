@@ -29,7 +29,6 @@ function Row({ r, roles, duties, managed, toggle }) {
     <td><select onChange=${(e) => setDuty(e.target.value)}>${(duties[role] || []).map((x) => html`<option value=${x} selected=${x === duty}>${x}</option>`)}</select></td>
     <td class="small mute" style="white-space:normal">${r.why}</td>
     <td>${!changed ? html`<span class="pos small">✓ as proposed</span>`
-      : pos !== r.current_pos && !(r.natural || []).includes(pos) || pos !== r.current_pos && !(r.natural || []).includes(r.current_pos) ? html`<span class="warn small" title="Writing another position makes FM drop the training within days: change the position in FM's individual training screen">set ${pos} in FM</span>`
       : html`<button class="btn sm" onClick=${set}>Set in FM</button>`}
       ${st ? html`<div class=${"small " + (st === "set" ? "pos" : "neg")}>${st}</div>` : null}</td></tr>`;
 }
@@ -82,10 +81,8 @@ export function PositionTraining() {
       <p class="note">Proposal: always a slot of your formation, with the role and duty set above, chosen for the long run:
         where the depth chart plans him (one assignment for the whole squad; B team and U18 by peak, new positions included),
         else the slot where his peak beats the weakest player the depth chart plans there by the most (a new position must win by a margin),
-        else the slot with his best peak (a new position only up to the learnable age from Settings). The app changes role and duty, and the
-        position only between two positions he is already natural in (e.g. DC ↔ DM): a training he is still <i>learning</i> a
-        position with, moved elsewhere by writing memory, is dropped by FM within days. Those changes ("set … in FM") you make in
-        FM's individual training screen. Ticked players ("App") get role and duty
+        else the slot with his best peak (a new position only up to the learnable age from Settings). A new position is written as a fresh training record the way
+        FM's own screen starts one (today's date, familiarity at the new position); role and duty changes only touch the key. Ticked players ("App") get role and duty
         set right away and after every read. Every write is logged (Settings → Write log).</p></div>
     ${data.missing.length ? html`<div class="card"><h3>Set a position training once in FM <span class="right">${data.missing.length}</span></h3>
       <table><tbody>${data.missing.map((r) => html`<tr><td class="name"><a href=${"#/player/" + r.uid}>${r.name}</a></td>

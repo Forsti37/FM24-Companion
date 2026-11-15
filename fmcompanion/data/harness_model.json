@@ -1,5 +1,6 @@
 {
  "source": "FM-24-Match-Harness lab runs in the user's game (data/experiments/report.json, Nov 2026): our XI (3 CB, 2 WB, 2 DM, 2 wide AM, 1 ST) vs mirror and Man City, 10k paired seeds per confirmed arm; fitted by scripts/fit_harness_model.py with priors (attribute scale 0.5 +- 0.5, group weight 1 +- 0.5)",
+ "_fullbacks": "T21 (2026-11-15): one WBR 12 -> 20 in everything +8.4, attacking attributes only +0.0, defending +0.6, physical +5.4 season points; full-back weights per attribute group scaled to these",
  "attribute_scale": {
   "pace": 0.665,
   "acceleration": 0.594,
@@ -26,21 +27,21 @@
  "group_weight": {
   "pace": {
    "CB": 1.259,
-   "FB": 0.789,
+   "FB": 0.899,
    "CM": 0.992,
    "W": 1.195,
    "ST": 0.272
   },
   "acceleration": {
    "CB": 1.102,
-   "FB": 0.75,
+   "FB": 0.855,
    "CM": 0.965,
    "W": 1.289,
    "ST": 0.686
   },
   "dribbling": {
    "CB": 1.451,
-   "FB": 0.496,
+   "FB": 0.435,
    "CM": 1.006,
    "W": 1.045,
    "ST": 0.555
@@ -54,32 +55,88 @@
   },
   "anticipation": {
    "CB": 0.876,
-   "FB": 0.785,
+   "FB": 0.794,
    "CM": 0.893,
    "W": 1.275,
    "ST": 1.465
   },
   "work_rate": {
    "CB": 1.004,
-   "FB": 0.679,
+   "FB": 0.774,
    "CM": 0.804,
    "W": 1.274,
    "ST": 1.474
   },
   "heading": {
    "CB": 1.471,
-   "FB": 0.797,
+   "FB": 0.806,
    "CM": 0.797,
    "W": 0.797,
    "ST": 0.804
+  },
+  "crossing": {
+   "CB": 0.698,
+   "FB": 0.964,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "finishing": {
+   "CB": 0.698,
+   "FB": 0.964,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "long_shots": {
+   "CB": 0.698,
+   "FB": 0.964,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "concentration": {
+   "CB": 0.698,
+   "FB": 1.113,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "agility": {
+   "CB": 0.698,
+   "FB": 1.254,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "balance": {
+   "CB": 0.698,
+   "FB": 1.254,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "stamina": {
+   "CB": 0.698,
+   "FB": 1.254,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "strength": {
+   "CB": 0.698,
+   "FB": 1.254,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
   }
  },
  "group_default": {
-  "ST": 1.129,
-  "CM": 0.961,
-  "CB": 0.726,
-  "W": 1.442,
-  "FB": 0.944
+  "ST": 1.085,
+  "CM": 0.924,
+  "CB": 0.698,
+  "W": 1.387,
+  "FB": 1.1
  },
  "xi_groups": {
   "CB": 3,
@@ -91,19 +148,19 @@
  "validation": {
   "spread13": {
    "harness": 11.32,
-   "fitted": 11.6
+   "fitted": 11.7
   },
   "spread14": {
    "harness": 23.53,
-   "fitted": 23.2
+   "fitted": 23.5
   },
   "star20_ST": {
    "harness": 7.94,
-   "fitted": 6.5
+   "fitted": 6.4
   },
   "star20_DM": {
    "harness": 8.24,
-   "fitted": 8.0
+   "fitted": 7.9
   },
   "star20_DC": {
    "harness": 9.38,
@@ -111,23 +168,39 @@
   },
   "star20_AMR": {
    "harness": 14.7,
-   "fitted": 11.1
+   "fitted": 11.0
+  },
+  "star20_WBR": {
+   "harness": 8.43,
+   "fitted": 7.4
+  },
+  "wbr_attack20": {
+   "harness": 0.04,
+   "fitted": 0.7
+  },
+  "wbr_defence20": {
+   "harness": 0.56,
+   "fitted": 0.4
+  },
+  "wbr_physical20": {
+   "harness": 5.44,
+   "fitted": 5.3
   },
   "pace5": {
    "harness": -42.87,
-   "fitted": -45.1
+   "fitted": -46.1
   },
   "pace10": {
    "harness": -23.83,
-   "fitted": -21.4
+   "fitted": -21.9
   },
   "pace20": {
    "harness": 7.9,
-   "fitted": 7.5
+   "fitted": 7.7
   },
   "acceleration10": {
    "harness": -20.13,
-   "fitted": -19.9
+   "fitted": -20.3
   },
   "anticipation5": {
    "harness": -6.32,
@@ -139,7 +212,7 @@
   },
   "FB_pace6": {
    "harness": -5.61,
-   "fitted": -6.3
+   "fitted": -7.2
   },
   "CM_pace6": {
    "harness": -6.97,

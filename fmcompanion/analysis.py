@@ -63,9 +63,20 @@ def national(alerts: dict) -> str:
     return (alerts.get("nation") or "").strip()
 
 
+def eligible(p: Player, nation: str) -> bool:
+    """Could he play for `nation`? Capped for it, or a citizen of it (main nation or a real extra citizenship) who has
+    no senior caps for another nation (docs/re/nationality.md; FM makes the nation he plays for his main nationality,
+    and senior caps bind him to it). The national-team link at Person+0x298 is not used: it pointed Ivanović to
+    Serbia and Marcelo to Austria, both wrong."""
+    if not nation:
+        return False
+    if p.declared_nation:
+        return p.declared_nation == nation
+    return p.nation == nation or nation in (p.citizenships or [])
+
+
 def is_national(p: Player, alerts: dict) -> bool:
-    n = national(alerts)
-    return bool(n) and n in (p.nation, p.second_nation)
+    return eligible(p, national(alerts))
 
 
 def national_thresholds(alerts: dict) -> dict:
