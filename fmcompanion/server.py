@@ -41,7 +41,7 @@ from .season import next_fixture, training_check, week_summary
 WEB = Path(__file__).parent / "web"
 # keys the UI may change; anything else in POST /api/config is ignored
 CONFIG_KEYS = ("club", "formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "managed_selections", "position_training", "tactic_roles", "selection_layout",
-               "automation", "names", "team_labels", "thresholds", "snapshots", "meta_weights", "filter_presets")
+               "automation", "names", "team_labels", "thresholds", "snapshots", "meta_weights", "filter_presets", "rules")
 POLL_SECONDS = 60
 # The harness / experiments modules are not shipped in the public release (scripts/build_release.py).
 import importlib.util as _ilu
@@ -72,7 +72,7 @@ class State:
     def __init__(self):
         self.engine: dict = {"status": "idle"}
         self.lab_cache: dict = {}
-        self.live: dict = {"running": False, "ram_date": None, "dumping": False, "last_output": "",
+        self.live: dict = {"running": False, "ram_date": None, "dumping": False, "writing": False, "last_output": "",
                            "checked": None, "error": None}
         self.lock = threading.Lock()
         self.quit = lambda: None                   # set by serve(): stops the HTTP server
@@ -95,6 +95,9 @@ class State:
         self._depth = None
         self.loaded_at = time.time()             # open pages reload when this changes (new dump)
         self._club_stats = None
+        self._match_rates = None
+        self._todos = None
+        self._future, self._future_form = None, None
 
     # selections ------------------------------------------------------------------------
     @property
@@ -116,13 +119,35 @@ class State:
     def depth(self) -> dict:
         """The three-team depth chart (depth.py), cached until pins, config or the snapshot change."""
         if self._depth is None:
+            targets = {u: t["pos"] for u, t in self.future()["targets"].items()}
             self._depth = depth.build(self.own, self.cfg.get("formation") or [],
                                       (self.cfg.get("depth") or {}).get("pins"),
-                                      labels={t: settings.team_label(self.cfg, t) for t in ("first", "b", "u18")})
+                                      labels={t: settings.team_label(self.cfg, t) for t in ("first", "b", "u18")},
+                                      targets=targets)
         return self._depth
+
+    def future(self) -> dict:
+        """Projected first team in the seasons of rules.future_horizons (1/3/5) and the talents' target slots
+        (future.py), cached per read."""
+        from . import future
+        form = list(self.cfg.get("formation") or [])
+        horizons = future.parse_horizons(settings.get(self.cfg, "rules.future_horizons", "1,3,5"))
+        talent_age = int(settings.get(self.cfg, "rules.future_talent_max_age", future.TALENT_MAX_AGE))
+        key = (tuple(form), horizons, talent_age)
+        if self._future is None or self._future_form != key:
+            self._future_form = key
+            self._future = future.project(self.own, form, horizons=horizons, talent_max_age=talent_age)                 if len(form) == 11 else {"horizons": [], "squads": {}, "targets": {}}
+        return self._future
 
     def invalidate_depth(self):
         self._depth = None
+
+    def match_rates(self) -> dict:
+        """Measured match points per full game of your players (matchpoints.py, history.json), cached per dump."""
+        if self._match_rates is None:
+            from . import matchpoints
+            self._match_rates = matchpoints.rates(store.load_history(), [p.uid for p in self.own], self.game_date)
+        return self._match_rates
 
     def interest(self, p: Player) -> list[str]:
         """Names of the clubs interested in him (FM's reverse list, docs/re/club-targets.md)."""
@@ -165,7 +190,8 @@ def row(state: State, p: Player, extra: bool = False) -> dict:
          "meta": round(state.meta_now(p), 2), "peak": ix.get("pk"),
          "peak_pos": ix.get("pp"), "peak_exact": ix.get("x"), "value": p.value, "wage": p.wage,
          "contract_expires": p.contract_expires, "injured": p.injured, "injury_until": p.injury_until, "loan_club": p.loan_club,
-         "own": p.own, "first_team": p.first_team, "team": p.team, "interest": state.interest(p)}
+         "own": p.own, "first_team": p.first_team, "team": p.team, "interest": state.interest(p),
+         "intl_duty": p.intl_duty}
     if extra:
         r.update({"condition": p.condition, "sharpness": p.sharpness, "morale": p.morale,
                   "fatigue": p.fatigue, "readiness_fresh": p.readiness_fresh,
@@ -261,48 +287,88 @@ def search_players(state: State, q: dict) -> dict:
     return {"total": len(hits), "rows": page}
 
 
+def todos(state: State) -> list[dict]:
+    """Things to do in FM (user's choice 2026-11-16: contracts and squad moves), computed from the current read so an
+    item disappears once the next read shows it done. key: changes when the situation changes, so a dismissed item
+    comes back if it is a new one."""
+    if state._todos is None:
+        from . import squadplan
+        out = []
+        try:
+            plan = squadplan.plan(state, talents_view(state))
+            pro = {r["uid"] for r in plan["youth"] if (r.get("advice") or "").startswith(("offer", "agree"))}
+            for r in plan["renew"]:
+                if r["uid"] in pro:
+                    continue                      # his first pro contract covers it
+                out.append({"key": f"renew:{r['uid']}:{r['contract_expires']}", "kind": "contract", "uid": r["uid"],
+                            "action": f"extend his contract (ends {r['contract_expires'][:10]}, {r['months_left']} months)",
+                            "why": r.get("why")})
+            for r in plan["youth"]:
+                adv = r.get("advice") or ""
+                if adv.startswith(("offer", "agree")):
+                    out.append({"key": f"pro:{r['uid']}", "kind": "contract", "uid": r["uid"],
+                                "action": adv.split(":")[0], "why": r.get("why")})
+            moves = squadplan.squad_moves(state)
+            for r in moves["move"]:
+                out.append({"key": f"move:{r['uid']}:{r['to']}", "kind": "squad", "uid": r["uid"],
+                            "action": r["action"], "why": f"now in {r['fm']}"})
+        except Exception as e:                       # a broken plan must not break the inbox or the status poll
+            out.append({"key": "error", "kind": "error", "uid": None, "action": f"to-dos failed: {e}", "why": None})
+        state._todos = out
+    return state._todos
+
+
 def inbox_view(state: State) -> dict:
     ib = analysis.load_inbox()
     clubs = state.clubs
+    relevant = analysis.relevant_uids(state.context, state.players)
     batches = []
+    done = set(ib.get("todo_seen") or [])
+    todo_rows = [{**(row(state, state.by_uid[x["uid"]]) if x["uid"] in state.by_uid else {}), **x,
+                  "seen": x["key"] in done} for x in todos(state)]
     for b in reversed(ib.get("batches", [])):
         seen = set(b.get("seen", []))
-        def rows_for(uids):
-            return [row(state, state.by_uid[u]) | {"seen": u in seen} for u in uids if u in state.by_uid]
         batches.append({
             "from": b["from"], "to": b["to"],
-            "new": rows_for(b.get("new", [])),
             "transfers": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
                            "from_club": (clubs.get(t["from"]) or {}).get("name"),
                            "to_club": (clubs.get(t["to"]) or {}).get("name")}
-                          for t in b.get("transfers", []) if t["uid"] in state.by_uid],
+                          for t in b.get("transfers", []) if t["uid"] in state.by_uid and t["uid"] in relevant],
             "ca_jumps": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
                           "ca_from": t["from"], "ca_to": t["to"]}
-                         for t in b.get("ca_jumps", []) if t["uid"] in state.by_uid],
+                         for t in b.get("ca_jumps", []) if t["uid"] in state.by_uid and t["uid"] in relevant],
             "interest": [{**row(state, state.by_uid[t["uid"]]), "seen": t["uid"] in seen,
                           "new_clubs": ", ".join((clubs.get(c) or {}).get("name") or f"club {c}" for c in t["clubs"])}
                          for t in b.get("interest", []) if t["uid"] in state.by_uid],
         })
     alerts = [{**row(state, state.by_uid[a["uid"]]), **a} for a in reversed(ib.get("alerts", []))
               if a["uid"] in state.by_uid]
-    return {"batches": batches, "alerts": alerts}
+    return {"batches": batches, "alerts": alerts, "todos": todo_rows}
 
 
 def unseen_counts(state: State) -> dict:
     ib = analysis.load_inbox()
+    relevant = analysis.relevant_uids(state.context, state.players)
     changes = 0
     for b in ib.get("batches", []):
         seen = set(b.get("seen", []))
-        for k in ("new", "transfers", "ca_jumps", "interest"):
-            changes += sum(1 for x in b.get(k, []) if (x if isinstance(x, int) else x["uid"]) not in seen)
-    return {"changes": changes, "alerts": sum(1 for a in ib.get("alerts", []) if not a.get("seen"))}
+        for k in ("transfers", "ca_jumps", "interest"):
+            changes += sum(1 for x in b.get(k, []) if x["uid"] not in seen and x["uid"] in relevant)
+    done = set(ib.get("todo_seen") or [])
+    return {"changes": changes, "alerts": sum(1 for a in ib.get("alerts", []) if not a.get("seen")),
+            "todos": sum(1 for x in todos(state) if x["key"] not in done)}
 
 
-def mark_seen(body: dict) -> None:
+def mark_seen(body: dict, state: Optional[State] = None) -> None:
     ib = analysis.load_inbox()
     uids = set(body.get("uids") or [])
     everything = body.get("all")
-    if body.get("kind") == "alerts":
+    if body.get("kind") == "todos":
+        keys = set(body.get("keys") or [])
+        if everything:
+            keys = {x["key"] for x in todos(state)} if state else keys
+        ib["todo_seen"] = sorted(set(ib.get("todo_seen") or []) | keys)
+    elif body.get("kind") == "alerts":
         for a in ib.get("alerts", []):
             if everything or a["uid"] in uids:
                 a["seen"] = True
@@ -351,10 +417,14 @@ def _run_module(module: str, *args: str) -> str:
     return out
 
 
-def run_dump(state: State) -> str:
+def run_dump(state: State, background: bool = True) -> str:
+    """Read the game, reload the data, then write the approved automation into FM. The writing runs in the
+    background (live["writing"]) so the new data shows at once; the next read waits until it has finished."""
     with state.lock:
         if state.live["dumping"]:
             return "a dump is already running"
+        if state.live.get("writing"):
+            return "still writing the last read into FM, try again in a moment"
         state.live["dumping"] = True
     try:
         out = _run_module("fmcompanion.cli", "dump")
@@ -369,15 +439,35 @@ def run_dump(state: State) -> str:
             writer.reset_session()          # fresh pointers after every read (the game may have been reloaded)
         except Exception:
             pass
-        auto_focus(state)
-        auto_position_training(state)
-        auto_shortlists(state)
-        auto_schedules(state)
-        auto_selections(state)
-        auto_listing(state)
-        return out
+        state.live["writing"] = True
     finally:
         state.live["dumping"] = False
+    if background:
+        threading.Thread(target=apply_automation, args=(state,), daemon=True).start()
+    else:
+        apply_automation(state)
+    return out
+
+
+def apply_automation(state: State) -> None:
+    """Every write the user approved, after a read (focus, position training, shortlists, schedules, lineups,
+    transfer/loan list), then the portable JSON copy of the snapshot."""
+    try:
+        for step in (auto_focus, auto_position_training, auto_shortlists, auto_schedules, auto_selections,
+                     auto_listing):
+            state.live["writing_step"] = step.__name__.replace("auto_", "")
+            try:
+                step(state)
+            except Exception as e:                    # each step records its own result; never stop the rest
+                state.live[step.__name__] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+        state.live["writing_step"] = "snapshot"
+        try:
+            store.write_pending_json()
+        except Exception as e:
+            state.live["json_error"] = str(e)
+    finally:
+        state.live["writing"] = False
+        state.live["writing_step"] = None
 
 
 def auto_focus(state: State) -> None:
@@ -400,7 +490,7 @@ def auto_focus(state: State) -> None:
 
 def schedule_plan(state: State, apply: bool = False) -> dict:
     """Planned weeks for the three teams (schedules.py) and friendly suggestions; apply writes all three."""
-    from . import schedules
+    from . import minutes, schedules
     from .memory import writer
     today = state.game_date or ""
     cal = writer.team_calendar()
@@ -408,7 +498,11 @@ def schedule_plan(state: State, apply: bool = False) -> dict:
     for kind, c in cal.items():
         ws, fx = c["weeks"], [f["date"] for f in c["fixtures"] if f.get("date") and f.get("score") is None]
         plan = schedules.plan_weeks(ws, kind, today, fixtures=fx,
-                                    target=(settings.threshold(state.cfg, "attacking_sessions") or {}).get(kind))
+                                    target=(settings.threshold(state.cfg, "attacking_sessions") or {}).get(kind),
+                                    own=bool(settings.get(state.cfg, f"rules.own_schedule.{kind}", False)),
+                                    competitive=None if kind == "first" else
+                                    [f["date"] for f in c["fixtures"] if f.get("date") and minutes.is_competitive(
+                                        f, kind, settings.get(state.cfg, f"rules.win_competitions.{kind}"))])
         out[kind] = {"weeks": [{k: v for k, v in w.items() if k != "codes"} for w in plan],
                      "changes": sum(len(w["changes"]) for w in plan),
                      "friendlies": schedules.friendly_weeks(ws, today) if kind != "first" else []}
@@ -425,7 +519,10 @@ def friendlies_needed(state: State, kind: str, weeks: list[dict], today: str, fi
     import math
     from . import minutes, schedules
     from .depth import ROLES
+    from . import matchpoints
     per_game = schedules.POINTS_PER_GAME[kind]
+    measured = state.match_rates()
+    targets = points_targets(state)
     team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
     uids = {c["uid"] for sl in (team or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
     starts = 0
@@ -435,10 +532,12 @@ def friendlies_needed(state: State, kind: str, weeks: list[dict], today: str, fi
         pk = state.ix(p).get("pk") if p else None
         if not p or pk is None or float(pk) - state.meta_now(p) < 3:
             continue                       # no growth to come: he needs no minutes for development
-        games = math.ceil(max(0, minutes.FULL_POINTS - (p.match_points or 0)) / per_game)
+        pg = matchpoints.per_game(measured.get(u), per_game)       # his own measured rate once known
+        games = math.ceil(max(0, targets.get(u, minutes.FULL_POINTS) - (p.match_points or 0)) / pg)
         if games:
             starts += games
-            short.append({"uid": u, "name": p.name, "points": p.match_points or 0, "games": games})
+            short.append({"uid": u, "name": p.name, "points": p.match_points or 0, "games": games,
+                          "per_game": round(pg, 1)})
     left = schedules.matches_left_in_month(weeks, today, fixtures)
     need = max(0, math.ceil(starts / 11) - left)
     return {"players": len(short), "starts_needed": starts, "matches_left": left, "friendlies": need,
@@ -516,23 +615,18 @@ def auto_listing(state: State) -> None:
 
 
 def auto_position_training(state: State) -> None:
-    """After a dump: set the proposed position training for the players you let the app manage
-    (Position training page, config position_training.managed)."""
+    """After a dump: switch off the position/role training of the players you let the app manage (Position training
+    page, config position_training.managed). The user's rule 2026-11-16: no position training at all -- it pulls
+    development towards role attributes; new positions are learned by playing there (B team / U18 lineups)."""
     managed = set(int(u) for u in ((state.cfg.get("position_training") or {}).get("managed") or []))
     if not managed:
         return
-    if len(state.cfg.get("tactic_roles") or []) != len(state.cfg.get("formation") or []):
-        state.live["auto_position_training"] = {"at": time.time(), "error": "save your tactic's roles on the "
-                                                "Position training page first"}
-        return
     try:
-        from . import roles as RL
         from .memory import writer
-        ch = [{"uid": r["uid"], "key": RL.pack_key(RL.POS_CODE[r["pos"]], RL.ROLE_CODE[r["role"]], RL.DUTY_CODE[r["duty"]]),
-               "familiarity": r["familiarity"] if r["current_pos"] != r["pos"] else None}
-              for r in position_training_view(state)["rows"] if r["uid"] in managed and not r["same"] and not r["in_fm"]]
-        res = writer.set_position_training(ch) if ch else []
-        state.live["auto_position_training"] = {"at": time.time(), "set": sum(r["ok"] for r in res),
+        ind = state.context.get("individual") or {}
+        on = [u for u in managed if ((ind.get(str(u)) or {}).get("position_training"))]
+        res = writer.clear_position_training(on) if on else []
+        state.live["auto_position_training"] = {"at": time.time(), "set": sum(1 for r in res if r["ok"] and not r.get("unchanged")),
                                                 "failed": [r for r in res if not r["ok"]]}
     except Exception as e:
         state.live["auto_position_training"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
@@ -574,7 +668,7 @@ def poll_game(state: State, stop: threading.Event) -> None:
             stable = stable + 1 if iso == seen_date else 0
             seen_date = iso
             if (state.cfg.get("auto_dump") and stable >= 1 and iso > (state.game_date or "")
-                    and not state.live["dumping"]):
+                    and not state.live["dumping"] and not state.live.get("writing")):
                 run_dump(state)
         except Exception as e:                       # game closed, restarted, not on Windows
             if reader is not None:
@@ -800,7 +894,7 @@ def talents_view(state: State) -> list[dict]:
                     "room": room, "dev_ceiling": p.dev_ceiling, "now": now, "peak": peak, "peak_pos": peak_pos,
                     "learn_pos": learn_pos, "learn_peak": learn_peak, "best_peak": best, "gain": round(best - now, 1),
                     "positions": p.best_positions(15), "match_points_last": p.match_points_last,
-                    "youth_contract": p.first_pro_age is None, "loan_club": p.loan_club, "team": p.team,
+                    "youth_contract": p.youth_contract, "loan_club": p.loan_club, "team": p.team,
                     "depth": where.get(p.uid, []), "injured": p.injured, "advice": minutes_short(p), "slots": slots,
                     "interest": state.interest(p)})
     out.sort(key=lambda r: -(r["best_peak"] or 0))
@@ -902,10 +996,18 @@ def position_training_view(state: State) -> dict:
             why = (f"next in line: peak {scale.rating(peak_points(p, form[idx], cache), pos_)}"
                    + (f" vs {bars_r[idx]} of the weakest planned" if idx in bars_r else "")
                    + ("" if p.prof(pos_) >= 15 else ", still to learn"))
-        if idx is None:                               # no place in the pipeline: his best natural slot
-            nat = [i for i in ok if p.prof(slot_position(form[i])) >= 15] or ok
+        nat = [i for i in ok if p.prof(slot_position(form[i])) >= 15] or ok
+        target = None
+        if idx is not None and p.prof(slot_position(form[idx])) < 15:
+            # a position he still has to learn: learned through matches there (B team / U18 lineups), not through
+            # position training, which pulls his development towards role attributes (the user's rule, 2026-11-16)
+            target = slot_position(form[idx])
+            why = f"learns {target} by playing there ({why}); training his natural position meanwhile"
+            idx = None
+        if idx is None:                               # his best natural slot
             idx = max(nat, key=lambda i: peak_points(p, form[i], cache) - bars.get(i, 0.0))
-            why = "no place in the plan: his best natural slot of your formation"
+            if target is None:
+                why = "no place in the plan: his best natural slot of your formation"
         pos = slot_position(form[idx])
         role, duty = troles[idx]
         row = {"uid": p.uid, "name": p.name, "age": p.age, "team": p.team, "positions": p.best_positions(15),
@@ -915,17 +1017,206 @@ def position_training_view(state: State) -> dict:
                "current_pos": RL.CODE_POS.get((pt or {}).get("pos")),
                "natural": [x for x in RL.ROLES if p.prof(x) >= 20],
                "familiarity": p.prof(pos),                     # at the proposed position: a move rewrites the record
-               "in_fm": False,
+               "in_fm": False, "retrain_target": target,
                "same": bool(pt) and RL.describe(pos, role, duty) == pt.get("what")}
         (rows if pt else missing).append(row)
     rows.sort(key=lambda r: (r["same"], r["team"] or "", r["name"]))
-    return {"rows": rows, "missing": missing, "roles": RL.ROLES,
+    # retraining by matches for every player the plan wants in a position he hasn't learned (records or not)
+    targets = {}
+    for u, (i, _) in planned.items():
+        q = state.by_uid.get(u)
+        if q is not None and i < len(form) and q.prof(slot_position(form[i])) < 15:
+            targets[u] = slot_position(form[i])
+    for r in rows + missing:
+        if r.get("retrain_target"):
+            targets[r["uid"]] = r["retrain_target"]
+    # only the projected first XI of the coming seasons (future.py) decides retraining (user, 2026-11-16: retrain
+    # only where it makes the first eleven stronger); the depth chart's and pipeline's own picks no longer do
+    fut = state.future()
+    targets = {u: ft["pos"] for u, ft in fut["targets"].items()
+               if ft["learn"] and u in state.by_uid and not state.by_uid[u].loan_club}
+    return {"rows": rows, "missing": missing, "roles": RL.ROLES, "retrain_targets": targets,
+            "future": {state.by_uid[u].name: ft for u, ft in fut["targets"].items() if u in state.by_uid},
             "duties": {r: RL.duties(r) for rs in RL.ROLES.values() for r in rs},
             "tactic_saved": len(state.cfg.get("tactic_roles") or []) == len(form),
             "tactic": [{"slot": s_, "pos": slot_position(s_), "role": troles[i][0], "duty": troles[i][1]}
                        for i, s_ in enumerate(form)]}
 
 
+
+
+SUB_WIN_CHANCE = 0.75      # bring a talent on only in matches you are this likely to win (or once it is decided)
+CALL_UPS = 3              # top talents of the B team / U18 suggested for the first-team bench
+FIRST_TEAM_PER_GAME = 30   # match points of a full first-team game until measured (your save: median ~28, youth more)
+
+
+def first_team_minutes(state: State, res: dict, fixtures: list, measured: dict, ref: Optional[float],
+                       rooms: dict, chance: Optional[dict]) -> list[dict]:
+    """Talents on the first-team bench: minutes a match until his development day so he reaches his target (top
+    talents 150, others 125 match points). Points count pro rata from his first minute; from 45 minutes he also gets
+    the win / player-of-the-match steps (LightningFlik, thread 152), so a half beats two 20-minute cameos."""
+    import math
+    from datetime import date
+    from . import matchpoints, minutes
+    if not state.game_date:
+        return []
+    today = date.fromisoformat(state.game_date)
+    targets = points_targets(state)
+    xi = {r["uid"] for r in res["rows"][:11]}
+    per90 = ref or FIRST_TEAM_PER_GAME
+    out = []
+    team_rows = {}                      # TEAM row ids of the B team / U18 (live read; none -> no own-team points)
+    for kind_ in ("b", "u18"):
+        try:
+            from .memory import writer
+            team_rows[kind_] = writer.selection_context(kind_, settings.name(state.cfg, f"selection_{kind_}"))["team_row"]
+        except Exception:
+            pass
+    big = top_talents(state)
+    # call-ups: the best few top talents of the B team / U18 by peak (a first-team bench has room for a handful)
+    ups = sorted((p for p in state.own if p.uid in big and not p.first_team and not p.loan_club and p.available),
+                 key=lambda p: -float(state.ix(p).get("pk") or 0))[:int(settings.get(state.cfg, "rules.call_ups", CALL_UPS))]
+    pool = list(state.first_team) + ups
+    for p in pool:
+        ca_room = (p.ca_limit - p.ca) if (p.ca_limit is not None and p.ca is not None) else 0
+        if p.uid in xi or p.loan_club or not p.available or (p.age or 99) > 23:
+            continue
+        if rooms.get(p.uid, 0) < 1 and ca_room < 5:
+            continue                        # nothing left to grow: minutes don't develop him
+        target = targets.get(p.uid, minutes.FULL_POINTS)
+        have = float(p.match_points or 0)
+        if have >= target:
+            continue
+        dev = store.next_dev_date(today, int(p.development_day or 1))
+        left = [f for f in fixtures if f.get("score") is None and state.game_date <= (f.get("date") or "") < dev.isoformat()]
+        if not left:
+            continue
+        rate = per90 * (min(1.0, measured[p.uid]["per_game"] / ref) if ref and p.uid in measured
+                        and measured[p.uid]["games"] >= matchpoints.MIN_GAMES else 1.0)
+        # what he will get anyway in his own team (B team / U18) until his development day: his share of its
+        # matches this month so far x its matches left x his measured points per game
+        other = 0.0
+        if not p.first_team:
+            row = team_rows.get("b" if "b" in (p.fm_teams or []) else "u18")
+            tfx = (state.context.get("team_fixtures") or {}).get(str(row)) or []
+            prev = _prev_dev(dev)
+            played = sum(1 for f in tfx if f.get("score") and prev.isoformat() <= (f.get("date") or "") < state.game_date)
+            share = min(1.0, (p.match_count or 0) / played) if played else 0.0
+            t_left = sum(1 for f in tfx if f.get("score") is None and state.game_date <= (f.get("date") or "") < dev.isoformat())
+            other = share * t_left * matchpoints.per_game(measured.get(p.uid), 0.0)
+        if have + other >= target:
+            continue
+        mins = (target - have - other) / len(left) / rate * 90
+        mins = int(min(90, max(15, math.ceil(mins / 5) * 5)))
+        if 30 <= mins < 45:
+            mins = 45                       # the win step needs 45 minutes: worth the extra quarter of an hour
+        out.append({"uid": p.uid, "name": p.name, "age": p.age, "top": target > minutes.FULL_POINTS,
+                    "points": int(have), "expected_elsewhere": round(other), "target": int(target), "matches_left": len(left), "dev_day": dev.isoformat(),
+                    "minutes": mins, "from_minute": 90 - mins if mins < 90 else 0,
+                    "positions": p.best_positions(15), "room": round(rooms.get(p.uid, 0), 1), "ca_room": ca_room,
+                    "now": (chance or {}).get("win", 1.0) >= float(settings.get(state.cfg, "rules.sub_win_chance",
+                                                                                 SUB_WIN_CHANCE * 100)) / 100,
+                    "call_up": not p.first_team, "peak": state.ix(p).get("pk")})   # a top talent of the B team / U18: onto the first-team bench
+    out.sort(key=lambda r: (not r["top"], -(r["target"] - r["points"])))
+    return out[:8]
+
+
+def _prev_dev(dev):
+    """The development day a month before `dev` (start of the running development month)."""
+    from datetime import date
+    y, m = (dev.year - 1, 12) if dev.month == 1 else (dev.year, dev.month - 1)
+    return date(y, m, min(dev.day, 28))
+
+
+def schedules_season_start(today: Optional[str]) -> str:
+    from . import schedules
+    end = schedules.season_end(today or "2000-01-01")
+    return f"{int(end[:4]) - 1}-07-01"
+
+
+def top_talents(state: State) -> set:
+    """Your big talents (talents_view gain >= big_talent_gain): they aim for band 6 of the monthly match points."""
+    return {t["uid"] for t in talents_view(state) if (t.get("gain") or 0) >= settings.threshold(state.cfg, "big_talent_gain")}
+
+
+def points_targets(state: State, big: Optional[set] = None) -> dict:
+    """uid -> match points a month to aim for: top talents band 6 (rules.top_talent_points, 150), others band 5."""
+    from . import minutes
+    top = float(settings.get(state.cfg, "rules.top_talent_points", minutes.TOP_POINTS))
+    return {u: top for u in (top_talents(state) if big is None else big)}
+
+
+def win_chance(state: State, xi: list, fx_all: list, upcoming: Optional[dict]) -> Optional[dict]:
+    """Win / draw / loss odds of the XI [(player, slot)] against the next opponent's best XI, calibrated on this
+    season's finished matches of the team (winchance.py)."""
+    from . import winchance
+    if not upcoming or not xi:
+        return None
+    opp = winchance.opponent_pool(state.players, state.clubs, upcoming.get("opponent"))
+    form = state.cfg["formation"]
+    ours = sum(slot_score(pl, sl, matchday=True) for pl, sl in xi)
+    past = []
+    season = schedules_season_start(state.game_date)
+    for f in fx_all:
+        if f.get("score") and (f.get("date") or "") >= season:
+            theirs = winchance.strength(winchance.opponent_pool(state.players, state.clubs, f.get("opponent")), form)
+            g = f["score"][0] - f["score"][1] if f.get("home") else f["score"][1] - f["score"][0]
+            past.append((theirs, f.get("home"), g))
+    team_edge, n_cal = winchance.edge(ours, past)
+    chance = winchance.estimate(xi, opp, form, upcoming.get("home"), team_edge)
+    if chance:
+        chance["calibration_matches"] = n_cal
+        chance.update(opponent=upcoming.get("opponent"), competition=upcoming.get("competition"),
+                      date=upcoming.get("date"), home=upcoming.get("home"))
+    return chance
+
+
+def bench_size(state: State, nf: Optional[dict]) -> int:
+    """Substitutes allowed in the next match: rules.bench_size maps a competition name part to the number (the user,
+    2026-11-16: league 9, Champions League 12); "default" for everything else."""
+    sizes = settings.get(state.cfg, "rules.bench_size", None) or {"default": 9, "Champions League": 12}
+    comp = ((nf or {}).get("competition") or "").lower()
+    for k, v in sizes.items():
+        if k != "default" and k.lower() in comp:
+            return int(v)
+    return int(sizes.get("default", 9))
+
+
+def xi_extras(state: State, res: dict, nf: Optional[dict], rep: Optional[float] = None) -> dict:
+    """Best XI page: win chance of today's XI in the next first-team match and minutes for talents on the bench."""
+    from . import matchpoints
+    fx_all = state.context.get("fixtures") or []
+    xi = [(state.by_uid[e["uid"]], e["slot"]) for e in res["today"]["xi"] if e["uid"] in state.by_uid]
+    chance = win_chance(state, xi, fx_all, nf)
+    measured = state.match_rates()
+    ref = matchpoints.team_reference(measured, [p.uid for p in state.first_team])
+    rooms = {}
+    for p in state.own:
+        pk = state.ix(p).get("pk")
+        rooms[p.uid] = (float(pk) - state.meta_now(p)) if pk is not None else 0.0
+    rows = [{"uid": e["uid"]} for e in res["today"]["xi"]]
+    bm = first_team_minutes(state, {"rows": rows}, fx_all, measured, ref, rooms, chance)
+    from .lineup import bench
+    pool = list(state.first_team) + [state.by_uid[b["uid"]] for b in bm if b["call_up"] and b["uid"] in state.by_uid]
+    size = bench_size(state, nf)
+    # who needs minutes: first-team players short of sharpness or of match points (tier 2), then talents called up
+    # from the B team / U18 (tier 1) -- the user, 2026-11-16
+    sharp_min = float(settings.get(state.cfg, "rules.sharpness_min", 85))
+    need = {}
+    for p in state.first_team:
+        if p.available and p.sharpness is not None and p.sharpness < sharp_min:
+            need[p.uid] = (2, f"sharpness {round(p.sharpness)} %")
+    for b in bm:
+        mins = "full game" if b["minutes"] >= 90 else f"from {b['from_minute']}'"
+        if b["call_up"]:
+            need.setdefault(b["uid"], (1, f"{b['points']}/{b['target']} match pts · {mins}"))
+        else:
+            need.setdefault(b["uid"], (2, f"{b['points']}/{b['target']} match pts · {mins}"))
+    subs = bench(pool, res["today"]["xi"], state.cfg["formation"][:11], size, need, rep)
+    for b in subs:
+        b["rating"] = scale.rating(b["score"], slot_position(b["for"]))
+        b["call_up"] = not state.by_uid[b["uid"]].first_team
+    return {"win_chance": chance, "bench_minutes": bm, "bench": subs, "bench_size": size}
 
 
 def selection_plan(state: State, kind: str, apply: bool) -> dict:
@@ -950,10 +1241,10 @@ def selection_plan(state: State, kind: str, apply: bool) -> dict:
     chart_team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
     planned = {c["uid"] for sl in (chart_team or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
     pool = [state.by_uid[u] for u, _ in live["squad"] if u in state.by_uid]   # everyone FM lets play there
+    big = top_talents(state)
     if kind == "b":       # first-team starters/backups don't block Liefering, unless they are big talents themselves
         first = next((t for t in state.depth()["teams"] if t["key"] == "first"), None)
         in_first = {c["uid"] for sl in (first or {}).get("slots", []) for r in ROLES for c in [sl.get(r)] if c}
-        big = {t["uid"] for t in talents_view(state) if (t.get("gain") or 0) >= settings.threshold(state.cfg, "big_talent_gain")}
         # only players FM also has in the first-team squad: someone the depth chart wants up there but who sits in
         # the B team's squad in FM plays nowhere otherwise (Squad moves lists him to move up)
         pool = [p for p in pool if p.uid not in in_first or p.uid in big or "first" not in (p.fm_teams or [])]
@@ -962,15 +1253,62 @@ def selection_plan(state: State, kind: str, apply: bool) -> dict:
         pk = state.ix(p).get("pk")
         rooms[p.uid] = (float(pk) - state.meta_now(p)) if pk is not None else 0.0
     from . import roles as RL
-    retrain = {}                  # players training a position they don't play yet (familiarity < 15) play there
-    for u, v in (state.context.get("individual") or {}).items():
-        pt = (v or {}).get("position_training") or {}
-        pos = RL.CODE_POS.get(pt.get("pos"))
-        p = state.by_uid.get(int(u))
-        if p and pos and p.prof(pos) < 15 and kind != "first":     # the first team plays for results
-            retrain[p.uid] = pos
-    res = minutes.plan(kind, layout, pool, rooms, planned=planned, retrain=retrain)
-    out = {"team": live["team_name"] or kind, "selection": name, "rows": res["rows"]}
+    # retraining by matches: players the plan wants in a position they haven't learned play there in development
+    # matches (position_training_view's retrain_targets); the first team plays for results
+    retrain = {} if kind == "first" else dict(position_training_view(state).get("retrain_targets") or {})
+    nxt = None
+    if kind != "first":
+        fx = (state.context.get("team_fixtures") or {}).get(str(live["team_row"])) or []
+        nxt = next((f for f in fx if f.get("score") is None and (f.get("date") or "") >= (state.game_date or "")), None)
+    rule = lambda k, d=None: settings.get(state.cfg, f"rules.{k}", d)
+    win = kind != "first" and minutes.is_competitive(nxt, kind, rule(f"win_competitions.{kind}"))
+    rest, boost, comp, note = set(), set(), None, None
+    if kind != "first" and not win and nxt:
+        # plan ahead: the XI of the next competitive match rests if it is close, or starts here if short of sharpness
+        comp = next((f for f in fx if f.get("score") is None and (f.get("date") or "") > (nxt.get("date") or "")
+                     and minutes.is_competitive(f, kind, rule(f"win_competitions.{kind}"))), None)
+        if comp:
+            key = minutes.plan(kind, layout, pool, rooms, win=True, bench_size=0)
+            starters = [state.by_uid[u] for u in key["uids"][:11] if u in state.by_uid]
+            from datetime import date as _d
+            gap = (_d.fromisoformat(comp["date"]) - _d.fromisoformat(nxt["date"])).days
+            sharp_min = float(rule("sharpness_min", 85))
+            for p in starters:
+                short = p.sharpness is not None and p.sharpness < sharp_min
+                if gap <= int(rule("rest_days", 2)) and not short:
+                    rest.add(p.uid)
+                elif short:
+                    boost.add(p.uid)
+            note = (f"{comp['competition']} on {comp['date']} ({gap} days later): {len(rest)} of its XI rested, "
+                    f"{len(boost)} short of sharpness start here")
+    # measured points per full game: a player far below his teammates has a low r (matchpoints.py) and gains less
+    # from these games; his need counts in proportion
+    from . import matchpoints
+    measured = state.match_rates()
+    ref = matchpoints.team_reference(measured, [p.uid for p in pool])
+    efficiency = {u: min(1.0, r["per_game"] / ref) for u, r in measured.items()
+                  if ref and r["games"] >= matchpoints.MIN_GAMES}
+    res = minutes.plan(kind, layout, pool, rooms, planned=planned, retrain=retrain, win=win,
+                       need_weight=rule(f"need_weight.{kind}"), bench_size=rule("selection_bench"), rest=rest, boost=boost,
+                       efficiency=efficiency, targets=points_targets(state, big))
+    for r in res["rows"]:
+        m = measured.get(r["uid"])
+        r["per_game"] = m["per_game"] if m else None
+        r["games_measured"] = m["games"] if m else 0
+        r["low_r"] = matchpoints.low_r(m, ref, float(rule("low_r_ratio", matchpoints.STUCK_RATIO)))
+    fx_all = (state.context.get("team_fixtures") or {}).get(str(live["team_row"])) or []
+    upcoming = nxt or next((f for f in fx_all if f.get("score") is None and (f.get("date") or "") >= (state.game_date or "")), None)
+    chance = None
+    if upcoming and kind != "u18":            # youth opponents: their youth side isn't separable in the database
+        xi = [(state.by_uid[r["uid"]], r["slot"]) for r in res["rows"][:11] if r["uid"] in state.by_uid]
+        chance = win_chance(state, xi, fx_all, upcoming)
+    bench_minutes = first_team_minutes(state, res, fx_all, measured, ref, rooms, chance) if kind == "first" else []
+    out = {"team": live["team_name"] or kind, "selection": name, "rows": res["rows"], "next_fixture": nxt,
+           "win_chance": chance, "bench_minutes": bench_minutes,
+           "per_game_ref": ref,
+           "mode": "win" if win else "development", "next_competitive": comp, "plan_note": note,
+           "rested": [state.by_uid[u].name for u in rest if u in state.by_uid],
+           "sharpness_starts": [state.by_uid[u].name for u in boost if u in state.by_uid]}
     if apply:
         ids = [row_of[u] if u is not None else -1 for u in res["uids"]]
         out["result"] = writer.set_selection(live["team_row"], name, ids)
@@ -1140,7 +1478,8 @@ def national_squad(state: State, q: dict) -> dict:
             if pos == "GK" or p.prof(slot) < 15 or pos in good:
                 continue
             v = scale.rating(slot_score(p, slot, matchday=False), pos)
-            if v >= backup.get(pos, 0.0) - ALLROUND_MARGIN:   # close to the backup there
+            if v >= backup.get(pos, 0.0) - float(settings.get(state.cfg, "rules.national_allround_margin",
+                                                                ALLROUND_MARGIN)):   # close to the backup there
                 good[pos] = v
         if len(good) >= 2:
             allround.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "own": p.own,
@@ -1150,7 +1489,8 @@ def national_squad(state: State, q: dict) -> dict:
     # talents: per position of the formation the two eligible players up to TALENT_MAX_AGE with the highest peak there
     # (natural or accomplished, familiarity 15+), outside the 23
     from .depth import peak_points
-    young = [p for p in state.players if analysis.eligible(p, nation) and (p.age or 99) <= TALENT_MAX_AGE
+    talent_age = int(settings.get(state.cfg, "rules.national_talent_max_age", TALENT_MAX_AGE))
+    young = [p for p in state.players if analysis.eligible(p, nation) and (p.age or 99) <= talent_age
              and p.uid not in used]
     cache: dict = {}
     talents = []
@@ -1170,7 +1510,7 @@ def national_squad(state: State, q: dict) -> dict:
     # 18 after FM's one-off cut, rca.learned_points) — now (beats that slot's backup) or at their peak (beats its starter)
     from .rca import after_cut, learned_points
     from .development import _learn_matches
-    from .squadplan import RETRAIN_MARGIN as squadplan_margin
+    squadplan_margin = float(settings.get(state.cfg, "rules.retrain_margin", 3.0))
     by_pos: dict = {}
     for r in rows:
         if r["role"] in ("starter", "backup"):
@@ -1216,7 +1556,7 @@ def national_squad(state: State, q: dict) -> dict:
     retrain.sort(key=lambda r: -r["now"])
     return {"nation": nation, "formation": form, "squad": rows, "allrounders": allround[:10], "talents": talents,
             "retrain": retrain,
-            "talent_max_age": TALENT_MAX_AGE,
+            "talent_max_age": talent_age,
             "candidates": len(pool), "note": "ratings today in that slot (familiarity and weak foot included)"}
 
 
@@ -1295,6 +1635,7 @@ def make_handler(state: State):
                         "manager": state.context.get("manager"),
                         "finances": state.context.get("finances") or {},
                         "board": state.context.get("board") or [],
+                        "rules": settings.get(state.cfg, "rules"),
                         "problems": state.context.get("problems") or [],
                         "shortlists": list((state.context.get("shortlists") or {}).keys()),
                         "own": len(state.own), "first_team": len(state.first_team),
@@ -1309,6 +1650,16 @@ def make_handler(state: State):
                     return self._json(sorted(rows, key=lambda r: -r["meta"]))
                 if p == "depth":
                     return self._json(state.depth())
+                if p == "future":
+                    f = state.future()
+                    rate = lambda c, slot: ({**c, "rating": scale.rating(c["value"], slot_position(slot))} if c else None)
+                    return self._json({"horizons": f["horizons"], "game_year": int((state.game_date or "2000")[:4]),
+                                       "squads": {str(h): [{**c, "start": rate(c["start"], c["slot"]),
+                                                            "backup": rate(c["backup"], c["slot"])} for c in sq]
+                                                  for h, sq in f["squads"].items()},
+                                       "targets": [{"uid": u, "name": state.by_uid[u].name, "age": state.by_uid[u].age,
+                                                    "positions": state.by_uid[u].best_positions(15), **ft}
+                                                   for u, ft in f["targets"].items() if u in state.by_uid and ft["learn"]]})
                 if p == "depth/candidates":
                     return self._json(depth.candidates(state.own, form, int(q["index"]), q.get("role", "start"),
                                                        state.depth(), team=q.get("team", "first")))
@@ -1322,6 +1673,10 @@ def make_handler(state: State):
                     res["next_fixture"] = nf
                     res["big_match_rep"] = rep
                     res["away_on_loan"] = [x.name for x in state.first_team if x.loan_club]
+                    try:
+                        res.update(xi_extras(state, res, nf, rep))
+                    except Exception as e:          # the XI itself must still show
+                        res["extras_error"] = str(e)
                     return self._json(res)
                 if p == "talents":
                     return self._json(talents_view(state))
@@ -1585,7 +1940,7 @@ def make_handler(state: State):
                     threading.Thread(target=state.quit, daemon=True).start()
                     return self._json({"ok": True})
                 if u.path == "/api/seen":
-                    mark_seen(body)
+                    mark_seen(body, state)
                     return self._json({"ok": True, "unseen": unseen_counts(state)})
                 self._json({"error": "not found"}, 404)
             except Exception as e:

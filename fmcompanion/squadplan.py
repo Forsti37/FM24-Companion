@@ -20,7 +20,7 @@ FULL_POINTS = 125          # match points a month for full development (harness)
 FUTURE_MARGIN = 0.0        # rating points a player's best must clear the weakest place-holder by to be kept
 
 
-def _weakest(chart: dict, today_only: bool = False) -> dict[tuple[str, str], tuple[float, str]]:
+def _weakest(chart: dict, today_only: bool = False, mode: str = "mean") -> dict[tuple[str, str], tuple[float, str]]:
     """(team key, position) -> (lowest rating held there, who) over starters and backups. A place-holder counts
     with the mean of today and his own peak (he grows too; the user chose this middle setting, 2026-11-14:
     ~240 of ~600 contracted players become sell candidates); the U18 team with its peak."""
@@ -32,8 +32,10 @@ def _weakest(chart: dict, today_only: bool = False) -> dict[tuple[str, str], tup
                 if not c:
                     continue
                 now, pk = c.get("now"), c.get("peak")
-                if today_only and t["key"] != "u18":
+                if (today_only or mode == "today") and t["key"] != "u18":
                     v = now
+                elif mode == "peak" and t["key"] != "u18":
+                    v = max(x for x in (now, pk) if x is not None) if (now is not None or pk is not None) else None
                 elif t["key"] == "u18":
                     v = pk if pk is not None else now
                 else:
@@ -74,9 +76,42 @@ def _future(p, talent: Optional[dict], now: float, weakest: dict, labels: Option
     return None
 
 
+def _national_uids(state) -> set:
+    """Your players in the national team page's squad, all-rounders, talents or retraining hints (empty without
+    an alert nation)."""
+    from . import analysis
+    if not analysis.national(analysis.alert_settings(state.cfg)):
+        return set()
+    try:
+        from .server import national_squad
+        n = national_squad(state, {})
+    except Exception:
+        return set()
+    return {r["uid"] for k in ("squad", "allrounders", "talents", "retrain") for r in n.get(k) or [] if r.get("uid")}
+
+
+def youth_floor(p) -> float:
+    """Match points FM credits a player of 18 or younger without games (LightningFlik, thread 152, FM24 code):
+    professionalism 15+ band 4 (100), 6-14 band 3 (80), lower band 3 at 17 or younger, band 2 at 18; 0 from 19."""
+    if (p.age or 99) > 18:
+        return 0.0
+    prof = p.attr("professionalism") or 0
+    if prof >= 15:
+        return 100.0
+    if prof >= 6 or (p.age or 99) <= 17:
+        return 80.0
+    return 60.0
+
+
+def _loan_points(p, top: set, loan_pts: float, top_pts: float) -> float:
+    return top_pts if p.uid in top else loan_pts
+
+
 def plan(state, talents: list[dict]) -> dict:
     chart = state.depth()
-    weakest, where = _weakest(chart), _places(chart)
+    from . import settings as _st
+    sell_rule = _st.get(state.cfg, "rules.sell_rule", "mean")
+    weakest, where = _weakest(chart, mode=sell_rule), _places(chart)
     tal = {t["uid"]: t for t in talents}
     today = date.fromisoformat(state.game_date) if state.game_date else date.today()
     from . import settings
@@ -87,7 +122,26 @@ def plan(state, talents: list[dict]) -> dict:
     sell, fading, renew, loans, youth, loan_out = [], [], [], [], [], []
     from . import analysis
     alerts = analysis.alert_settings(state.cfg)
-    weakest_now = _weakest(chart, today_only=True) if analysis.national(alerts) else {}
+    from .server import top_talents
+    top = top_talents(state)
+    national_uids = _national_uids(state)
+    min_pro = int(_st.get(state.cfg, "rules.min_pro_age", 17))
+
+    def contract_worthy(p, places) -> Optional[str]:
+        """Who gets contract advice (user's rule 2026-11-16): peak over his alert threshold (the U19 test), a
+        starter or first backup in one of your teams, or a candidate for the national team you coach."""
+        hit = state.ix(p).get("hit")
+        if hit:
+            return f"peak {hit[1]:.1f} over the {hit[0]} threshold {hit[2]:.0f}"
+        for x in places:
+            if x.endswith(" start") or x.endswith(" backup"):
+                return x
+        if p.uid in national_uids:
+            return "national team candidate"
+        return None
+    loan_pts = float(_st.get(state.cfg, "rules.loan_points", 100))
+    top_pts = float(FULL_POINTS)
+    weakest_now = _weakest(chart, mode="today")         if analysis.national(alerts) and _st.get(state.cfg, "rules.nation_mild_sell", True) else {}
     for p in state.own:
         now = state.meta_now(p)
         t = tal.get(p.uid)
@@ -95,7 +149,7 @@ def plan(state, talents: list[dict]) -> dict:
         base = {"uid": p.uid, "name": p.name, "age": p.age, "ca": p.ca, "pa": p.pa, "now": now, "interest": state.interest(p),
                 "peak": (t or {}).get("best_peak", now), "positions": p.best_positions(15), "value": p.value,
                 "wage": p.wage, "contract_expires": p.contract_expires, "team": p.team, "loan_club": p.loan_club,
-                "depth": places, "youth_contract": p.first_pro_age is None, "injured": p.injured}
+                "depth": places, "youth_contract": p.youth_contract, "injured": p.injured}
         future = None if places else _future(p, t, now, weakest, labels)
         if not places and not future and analysis.is_national(p, alerts):
             # players of your alert nation (the national team you coach) get the milder rule: kept while their peak
@@ -113,22 +167,32 @@ def plan(state, talents: list[dict]) -> dict:
             fading.append(base)
         keep = bool(places or future)
         exp = p.contract_expires
-        if keep and exp and today <= date.fromisoformat(exp[:10]) <= horizon:
-            renew.append({**base, "why": "; ".join(places) or future,
+        worthy = contract_worthy(p, places)
+        if keep and worthy and exp and not p.pending_contract and today <= date.fromisoformat(exp[:10]) <= horizon:
+            renew.append({**base, "why": worthy,
                           "months_left": round((date.fromisoformat(exp[:10]) - today).days / 30.4, 1)})
         room = (t or {}).get("gain")
         # loan candidates: still growing, no place in any of your three teams, not out on loan yet -> minutes elsewhere
         if (not places and not p.loan_club and room is not None and room >= 3
                 and T("loan_min_age") <= (p.age or 0) <= T("loan_max_age")
                 and base not in sell):
-            loan_out.append({**base, "room": room, "listed": p.loan_listed})
+            loan_out.append({**base, "room": room, "listed": p.loan_listed, "why": "no place in your three teams"})
+        elif (places and not p.loan_club and not p.injured and room is not None and room >= 3
+              and all(" start" not in x for x in places) and T("loan_min_age") <= (p.age or 0) <= T("loan_max_age")
+              and p.match_points_last is not None
+              and p.match_points_last < _loan_points(p, top, loan_pts, top_pts) and youth_floor(p) < _loan_points(p, top, loan_pts, top_pts)):
+            # in the squad but short of minutes: he grows faster on loan (FM-Arena thread 152: the band of the
+            # month's match points sets growth; under 18 FM's youth floor covers band 3-4 without games)
+            loan_out.append({**base, "room": room, "listed": p.loan_listed,
+                             "why": f"backup only, {p.match_points_last} match points last month "
+                                    f"(aim {_loan_points(p, top, loan_pts, top_pts):.0f})"})
         if p.loan_club and room is not None and room >= 3 and (p.match_points_last or 0) < FULL_POINTS:
             loans.append({**base, "room": room, "match_points_last": p.match_points_last,
                           "match_count_last": p.match_count_last, "match_points": p.match_points})
-        if p.first_pro_age is None and t and (p.age or 0) >= 16:
+        if p.youth_contract and t and (p.age or 0) >= 16 and worthy:
             # FM re-rolls the hidden growth ceiling with his first professional contract (ceiling.py)
             from . import ceiling
-            ev = ceiling._event(p, ceiling.reroll_odds("first_contract", state.home_facilities))
+            ev = ceiling._event(p, ceiling.reroll_odds("first_contract", state.home_facilities, player=p))
             now = ceiling.cap_now(p)
             exp = (ev or {}).get("expected_cap")
             advice = None
@@ -136,8 +200,10 @@ def plan(state, talents: list[dict]) -> dict:
                 advice = ("offer his first pro contract now: the re-roll is expected to raise his cap"
                           if exp > now + 1 else "keep the youth contract: the re-roll would more likely lower his cap"
                           if exp < now - 1 else "neutral: the re-roll changes little on average")
+            if advice and (p.age or 0) < min_pro and advice.startswith("offer"):
+                advice = f"agree his first pro contract now, starting on his {min_pro}th birthday: the re-roll is expected to raise his cap"
             youth.append({**base, "room": room, "dev_ceiling": p.dev_ceiling, "cap_now": now,
-                          "cap_after": exp, "advice": advice})
+                          "cap_after": exp, "advice": advice, "why": worthy})
     sell.sort(key=lambda r: -(r["value"] or 0))
     loans.sort(key=lambda r: (r["match_points_last"] or 0))
     youth.sort(key=lambda r: -((r["cap_after"] or 0) - (r["cap_now"] or 0)))
@@ -174,6 +240,9 @@ def shortlist_plan(state, targets) -> dict:
     cache = {}
 
     def all_rows(q):
+        if q.get("min_age"):                   # an age band of a wider query already computed: filter it
+            lo = int(q["min_age"])
+            return [r for r in all_rows({k: v for k, v in q.items() if k != "min_age"}) if (r.get("age") or 0) >= lo]
         key = tuple(sorted(q.items()))
         if key not in cache:
             cache[key] = targets({**q, "limit": "all"})["rows"]
@@ -189,8 +258,8 @@ def shortlist_plan(state, targets) -> dict:
                             "rating": r.get("meta"), "mode": q.get("mode")})
         return out
 
-    # U19: everyone whose peak clears your general alert threshold for his position (Settings → Alerts), the
-    # same test as the alerts (the index's "hit")
+    # U19: everyone whose peak clears your alert threshold for his position (Settings → Alerts; your alert nation's
+    # players their own, user's choice 2026-11-15), the same test as the alerts (the index's "hit")
     alerts = state.cfg.get("alerts") or {}
     max_age = int(alerts.get("max_age") or 19)
     thr_gen = {k: float(v) for k, v in (alerts.get("thresholds") or {}).items() if v is not None}
@@ -204,10 +273,9 @@ def shortlist_plan(state, targets) -> dict:
         if p.own or p.age is None or p.age > max_age:
             continue
         hit = state.ix(p).get("hit")
-        gen = (alerts.get("thresholds") or {}).get(hit[0]) if hit else None
-        if hit and gen is not None and hit[1] >= float(gen):     # buying list: the general threshold only (the
-            # nation's own thresholds are for scouting your national team, not for transfers)
+        if hit:          # the index's alert hit: general thresholds, your alert nation's own for its players
             u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": hit[0],
+                        **({"retrain": hit[0]} if len(hit) > 3 else {}),
                         "peak": hit[1], "threshold": hit[2], "upgrade": round(hit[1] - hit[2], 1), "value": p.value})
             continue
         # a position of your formation he could still learn (familiarity 18 after FM's one-off cut): his peak there
@@ -227,7 +295,7 @@ def shortlist_plan(state, targets) -> dict:
             if pts <= own_best:
                 continue          # ratings of different positions aren't comparable; league points are
             v = scale.rating(pts, pos)
-            if v >= t_ + RETRAIN_MARGIN and (best is None or v - t_ > best[1] - best[2]):
+            if v >= t_ + float(settings.get(state.cfg, "rules.retrain_margin", RETRAIN_MARGIN))                     and (best is None or v - t_ > best[1] - best[2]):
                 best = (pos, v, t_)
         if best:
             u19.append({"uid": p.uid, "name": p.name, "age": p.age, "club": p.club, "slot": best[0], "retrain": best[0],

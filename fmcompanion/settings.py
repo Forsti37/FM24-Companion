@@ -12,7 +12,7 @@ DEFAULTS: dict = {
               "selection_first": "FMC First XI", "selection_b": "FMC Reserves", "selection_u18": "FMC Youth XI"},
     "team_labels": {"first": "First team", "b": "B team", "u18": "U18"},
     "thresholds": {
-        "loan_min_age": 18, "loan_max_age": 22,       # loan candidates: growing players without a place in your teams
+        "loan_min_age": 17, "loan_max_age": 22,       # loan candidates: growing players without a place in your teams
         "expiring_months": 12,                        # bargains: contracts ending within this many months
         "bargain_budget_pct": 25,                     # bargains: price at most this % of your transfer budget
         "renew_months": 18,                           # contracts page: renewals due within this many months
@@ -21,6 +21,33 @@ DEFAULTS: dict = {
         "attacking_sessions": {"first": 1, "b": 2, "u18": 3},   # weekly schedule target per team
     },
     "snapshots": {"keep_recent": 30, "keep_monthly": True},     # older reads are deleted after a dump
+    # How the app decides. Defaults are what the measurements support; change them to your way of playing.
+    "rules": {
+        # saved lineups: which competitions the B team / U18 play to win (strongest XI) instead of handing out
+        # minutes: "*" every competitive match, "" none, else comma-separated parts of competition names
+        "win_competitions": {"b": "*", "u18": "youth league"},
+        "need_weight": {"b": 3.0, "u18": 6.0},   # league points a player short of match points is worth in a lineup
+        "own_schedule": {"first": True, "b": False, "u18": False},   # the app's whole week instead of FM's template
+        "rest_days": 2,                          # development match this close before a competitive one: its XI rests
+        "sharpness_min": 85,                     # ... unless short of sharpness (%): then he starts the development match
+        "selection_bench": 7,
+        "bench_size": {"default": 9, "Champions League": 12},   # substitutes a match allows, by competition name part
+        "call_ups": 3,                           # Best XI: top talents of the B team / U18 suggested for the bench
+        "sub_win_chance": 75,                    # Best XI: bring talents on early only if the win chance is this high (%)
+        "future_horizons": "1,3,5",              # seasons ahead the first XI is projected for (B team / U18 planning)
+        "future_talent_max_age": 21,             # talents up to this age get a target slot in the projected XI
+        "low_r_ratio": 0.65,                     # "low r": best games below this share of his teammates' match points
+        "min_pro_age": 17,                       # youngest age for a professional contract (Austria, England: 17)
+        "top_talent_points": 150,                # match points a month top talents aim for (band 6; others 125)
+        "loan_points": 100,                      # a growing player below this last month (top talents: below 125) and
+                                                 # no starter anywhere goes on the loan list (youth floor counted)                    # substitutes the app writes into a saved lineup
+        "sell_rule": "mean",                     # weakest place-holder counted at: "today", "mean" (of today and his
+                                                 # peak) or "peak" -- higher = more sell candidates
+        "nation_mild_sell": True,                # players of your alert nation: sell rule "today" for them
+        "retrain_margin": 3.0,                   # youth list: a position still to learn must clear the threshold by this
+        "national_talent_max_age": 21,           # national team page: talents up to this age
+        "national_allround_margin": 5.0,         # all-rounders: within this many rating points of the backup
+    },
 }
 
 # Pre-release config keys (still honoured when present).

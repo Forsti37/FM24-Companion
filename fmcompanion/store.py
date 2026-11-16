@@ -60,28 +60,63 @@ def _write_gz(path: Path, snap: dict) -> None:
 
 
 def save_snapshot(records: list[dict], game_date: Optional[date] = None, source: str = "memory",
-                  context: Optional[dict] = None, clubs: Optional[list] = None) -> Path:
+                  context: Optional[dict] = None, clubs: Optional[list] = None, json_now: bool = False) -> Path:
+    """The fast signed binary snapshot (<tag>.cache.zst, ~2.5 s) at once; the portable <tag>.json.gz (~8 s more)
+    now with json_now, else later by write_pending_json() (the server does it in the background)."""
     SNAPS.mkdir(parents=True, exist_ok=True)
     tag = (game_date or date.today()).isoformat()
-    path = SNAPS / f"{tag}.json.gz"
+    gz = SNAPS / f"{tag}.json.gz"
     snap = {"game_date": tag, "source": source, "context": context or {}, "clubs": clubs or [],
             "players": records}
-    _write_gz(path, snap)
     (SNAPS / f"{tag}.json").unlink(missing_ok=True)       # superseded uncompressed dump, same date
+    if json_now:
+        _write_gz(gz, snap)
+    else:
+        gz.unlink(missing_ok=True)                        # an older read of the same date is superseded
+    write_cache(gz, snap)
+    if not json_now and not _cache_path(gz).exists():     # no zstd in this Python: the JSON is the snapshot
+        _write_gz(gz, snap)
+        json_now = True
+    if json_now:
+        _match_mtime(gz)
+    update_history(snap)
+    return _cache_path(gz) if not json_now else gz
+
+
+def _match_mtime(gz: Path) -> None:
+    """The cache counts as stale when the JSON is newer: give the JSON the cache's time."""
+    cp = _cache_path(gz)
     try:
-        write_cache(path, snap)
+        t = cp.stat().st_mtime
+        os.utime(gz, (t, t))
     except OSError:
         pass
-    update_history(snap)
-    return path
+
+
+def write_pending_json() -> list[str]:
+    """Write the portable .json.gz for every snapshot that only has its binary cache yet."""
+    done = []
+    for cp in sorted(SNAPS.glob("*" + CACHE_SUFFIX)) if SNAPS.exists() else []:
+        tag = _snap_tag(cp)
+        gz = SNAPS / f"{tag}.json.gz"
+        if gz.exists() or (SNAPS / f"{tag}.json").exists():
+            continue
+        snap = _read_cache(gz)
+        if snap is None:
+            continue
+        _write_gz(gz, snap)
+        _match_mtime(gz)
+        done.append(gz.name)
+    return done
 
 
 def snapshot_paths() -> list[Path]:
-    """One path per game date, oldest first; a .json.gz wins over a plain .json of the same date."""
+    """One path per game date, oldest first; a .json.gz wins over a plain .json, and a date with only its binary
+    cache (JSON still being written) counts too."""
     if not SNAPS.exists():
         return []
     by_tag: dict[str, Path] = {}
-    for p in sorted(SNAPS.glob("*.json")) + sorted(SNAPS.glob("*.json.gz")):
+    for p in sorted(SNAPS.glob("*" + CACHE_SUFFIX)) + sorted(SNAPS.glob("*.json")) + sorted(SNAPS.glob("*.json.gz")):
         by_tag[_snap_tag(p)] = p
     return [by_tag[t] for t in sorted(by_tag)]
 
@@ -160,7 +195,7 @@ def _read_cache(path: Path) -> Optional[dict]:
     import hashlib, hmac, pickle
     cp = _cache_path(path)
     try:
-        if cp.stat().st_mtime < path.stat().st_mtime:
+        if path.exists() and cp.stat().st_mtime < path.stat().st_mtime:
             return None
         raw = cp.read_bytes()
         from compression import zstd
@@ -180,6 +215,11 @@ def read_snapshot(path: Path) -> dict:
     cached = _read_cache(path)
     if cached is not None:
         return cached
+    if path.name.endswith(CACHE_SUFFIX):
+        gz = path.with_name(_snap_tag(path) + ".json.gz")
+        if not gz.exists():
+            raise ValueError(f"{path.name}: binary snapshot unreadable (written by another install?)")
+        path = gz
     if path.suffix == ".gz":
         with gzip.open(path, "rb") as f:
             snap = json.loads(f.read())
@@ -266,14 +306,27 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
         # older dumps stored injured from a wrong offset: only injury_until and your marks count
         p.injured = p.uid in unavailable or p.injury_until is not None
         p.fm_teams = fm_teams.get(p.uid, [])
+        duty = ((ctx or {}).get("intl_duty") or {}).get(str(p.uid))
+        if duty and (not game_date or (duty.get("end") or "9999") > game_date):
+            p.intl_duty = duty.get("nation") or "national team"
         p.interest = [club_by_row[x] for x in r.get("interest_rows") or [] if x in club_by_row]
         if p.own:
             # FM's squad list still contains players it has loaned out; the UI hides them
             p.team = ("On loan" if p.loan_club else "First team" if p.first_team
                       else team_of.get(p.uid) or "Other")
         out.append(p)
+    ceiling.HOME_CLUB_VALUE = home_club_value(ctx, clubs)
     ceiling.plan_caps(out, home_facilities(ctx, clubs))
     return out
+
+
+def home_club_value(ctx: Optional[dict], clubs: Optional[list]) -> Optional[int]:
+    """Your club's value in FM's ceiling re-roll score (club profile +0x121)."""
+    cid = (ctx or {}).get("club_id")
+    for c in clubs or []:
+        if cid is not None and c.get("id") == cid:
+            return c.get("reroll_club_value")
+    return None
 
 
 def home_facilities(ctx: Optional[dict], clubs: Optional[list]) -> Optional[int]:
@@ -317,6 +370,8 @@ def update_history(snap: dict) -> None:
             continue
         a = r.get("attributes") or {}
         row = {"date": tag, "ca": r.get("ca"), "pa": r.get("pa"), **{k: a.get(k) for k in HISTORY_ATTRS}}
+        if r.get("match_count") is not None:            # match points per game, measured (matchpoints.py)
+            row["mp"], row["mc"] = r.get("match_points"), r.get("match_count")
         rows = [x for x in hist.get(str(uid), []) if x["date"] != tag] + [row]
         hist[str(uid)] = sorted(rows, key=lambda x: x["date"])
     DATA.mkdir(parents=True, exist_ok=True)

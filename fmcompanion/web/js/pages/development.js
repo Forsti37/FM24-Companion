@@ -113,7 +113,7 @@ function Schedules() {
       : html`<div class="grid g3">${Object.entries(st.data).map(([k, v]) => html`<div class="small"><b>${TEAM_LABEL[k]}</b>: ${v.changes} session${v.changes === 1 ? "" : "s"} to change${st.applied && v.result ? html` <span class="pos">— written</span>` : ""}
           ${v.weeks.filter((w) => w.changes.length).map((w) => html`<div class="mute">${w.monday}: ${w.changes.map((c) => c[2] + " → " + c[3]).join(", ")}</div>`)}
           ${v.month ? html`<div style="margin-top:4px"><b>This month: ${v.month.friendlies} friendl${v.month.friendlies === 1 ? "y" : "ies"} to add</b>
-            <span class="mute">— ${v.month.players} players with growth to come need ${v.month.starts_needed} starts (125 points at ~${v.month.per_game} a full game), ${v.month.matches_left} matches left</span></div>` : null}
+            <span class="mute">— ${v.month.players} players with growth to come need ${v.month.starts_needed} starts (125 points; each player's measured points per full game, ~${v.month.per_game} until he has 3 games), ${v.month.matches_left} matches left</span></div>` : null}
           ${v.friendlies.length ? html`<div style="margin-top:4px"><b>Free weeks</b> (no match): ${v.friendlies.map((f) => f.monday).join(", ")}</div>` : null}</div>`)}</div>
         ${!st.applied ? html`<button class="btn primary" style="margin-top:8px" onClick=${() => run(true)}>Write all three into FM</button>` : null}`}
     <p class="note">Attacking sessions a week (Settings): first team 1 for match readiness, B team 2, U18 3
@@ -131,14 +131,23 @@ function Selections() {
     return html`<div class="small"><b>${TEAM_LABEL[team]}</b>
       ${!x ? html` <button class="btn sm" onClick=${() => run(team, false)}>Plan</button>` : x.busy ? html` <span class="mute">…</span>`
         : x.error ? html`<div class="neg">${x.error}</div>`
-        : html`<div>${x.rows.map((r) => html`<div><span class="mute">${r.slot}</span> ${r.name || "–"} ${r.match_points != null ? html`<span class="mute">(${r.match_points} pts)</span>` : null}</div>`)}</div>
+        : html`${x.win_chance ? html`<div style="margin:4px 0" title=${`Your XI ${x.win_chance.ours} vs their best XI ${x.win_chance.theirs} (season points, harness model) = ${x.win_chance.goal_diff} goals a match incl. home advantage and your edge of ${x.win_chance.edge} goals over the ratings (from ${x.win_chance.calibration_matches} finished matches this season). Estimate, medium-low confidence.`}>
+            <b>vs ${x.win_chance.opponent}</b> <span class="mute">(${x.win_chance.home ? "H" : "A"}, ${x.win_chance.competition}, ${x.win_chance.date})</span><br/>
+            Win <b class="pos">${Math.round(x.win_chance.win * 100)} %</b> · draw ${Math.round(x.win_chance.draw * 100)} % · loss ${Math.round(x.win_chance.loss * 100)} %</div>` : null}
+          <div>${x.rows.map((r) => html`<div><span class="mute">${r.slot}</span> ${r.name || "–"} ${r.match_points != null ? html`<span class="mute">(${r.match_points} pts${r.per_game != null ? `, ~${Math.round(r.per_game)}/game` : ""})</span>` : null}
+            ${r.low_r ? html` <span class="tag amber" title="His best full games give far fewer match points than his teammates' (~${Math.round(r.per_game)} vs ~${Math.round(x.per_game_ref || 0)}): FM rates these games below the level he has played at (a finished 2. Liga season makes friendlies and U18 games count 0.85). He needs B-team or first-team games to reach 125 a month.">low r</span>` : null}</div>`)}</div>
+          ${(x.bench_minutes || []).length ? html`<div style="margin-top:6px"><b>Minutes for talents</b> <span class="mute">(if the match is decided)</span>
+            ${x.bench_minutes.map((b) => html`<div title=${`${b.points} match points this development month${b.expected_elsewhere ? `, ~${b.expected_elsewhere} more expected in his own team` : ""}; aim ${b.target} by ${b.dev_day}, ${b.matches_left} first-team match${b.matches_left === 1 ? "" : "es"} left. From 45 minutes the win counts too.`}>
+              ${b.call_up ? html`<span class="tag blue">call up</span> ` : null}<b>${b.name}</b> <span class="mute">${b.age}, ${b.positions.join(" ")}</span>:
+              ${b.minutes >= 90 ? "full game" : html`on from ${b.from_minute}' (${b.minutes} min)`}${b.now ? null : html` <span class="mute">— only once it's decided</span>`}</div>`)}</div>` : null}
           ${x.result ? html`<div class="pos">Written into "${x.selection}" — load it in FM's tactics screen.</div>`
             : html`<button class="btn primary sm" style="margin-top:6px" onClick=${() => run(team, true)}>Write into "${x.selection}"</button>`}`}</div>`; };
   return html`<div class="card" style="margin-bottom:14px"><h3>Lineups for your three teams</h3>
     <div class="grid g3">${box("first")}${box("b")}${box("u18")}</div>
     <p class="note">"${managedName(S, "selection_first")}" gets the best XI for today (condition and sharpness included);
       "${managedName(S, "selection_b")}" and "${managedName(S, "selection_u18")}" keep your shape and pick by the depth chart's blend for the
-      team (B team 35 % today / 65 % peak, U18 peak) plus the match points each still needs this month (full growth at 125). Save each
+      team (B team 35 % today / 65 % peak, U18 peak) plus the match points each still needs this month (full growth at 125). "/game" is what his best full games this season gave
+      him (measured from the daily reads); "low r" marks a player far below his teammates: these games count less for him. Save each
       selection once in FM under that name (Settings changes the names); load it before the match.</p></div>`;
 }
 

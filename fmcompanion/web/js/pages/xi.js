@@ -77,28 +77,48 @@ function Elsewhere() {
   </div>`;
 }
 
+function MatchBar({ data, big, setBig }) {
+  const nf = data.next_fixture, w = data.win_chance;
+  const pct = (v) => Math.round(v * 100);
+  return html`<div class="card matchbar">
+    <div class="grow">${nf ? html`<div><b>${nf.home ? "vs" : "at"} ${nf.opponent}</b> <span class="mute">· ${date(nf.date)} · ${nf.competition}</span></div>` : html`<span class="mute">No fixture read.</span>`}
+      ${w ? html`<div class="odds" title=${`Your XI ${w.ours} vs their best XI ${w.theirs} (season points, harness model) = ${w.goal_diff} goals a match incl. home advantage and your edge of ${w.edge} goals over the ratings (from ${w.calibration_matches} finished matches this season). Estimate, medium-low confidence.`}>
+          <div class="obar"><span class="w" style="width:${pct(w.win)}%"></span><span class="d" style="width:${pct(w.draw)}%"></span><span class="l" style="width:${pct(w.loss)}%"></span></div>
+          <span class="small">Win <b class="pos">${pct(w.win)} %</b> · draw ${pct(w.draw)} % · loss ${pct(w.loss)} %</span></div>`
+        : data.extras_error ? html`<div class="small neg">Win chance failed: ${data.extras_error}</div>` : null}</div>
+    <label class="f">Match type<select value=${big} onChange=${(e) => setBig(e.target.value)}>
+      <option value="auto">Auto (next fixture)</option><option value="">League match</option>
+      <option value="100">Cup / mid-reputation knockout</option><option value="200">Final / Champions League KO</option></select>
+      <span class="small mute">Important Matches: ${data.big_match_rep ?? "none"}</span></label>
+  </div>`;
+}
+
+function Bench({ data }) {
+  const b = data.bench || [];
+  if (!b.length) return null;
+  const pos = [...new Set(data.today.xi.map((e) => { const s = e.slot.split(":")[0]; return s === "DCL" || s === "DCR" ? "DC" : s; }))];
+  const open = pos.filter((p) => !b.some((x) => x.covers.includes(p)));
+  return html`<div class="benchlist"><h4>Bench <span class="small mute">${b.length} / ${data.bench_size}</span></h4>
+    ${b.map((x) => html`<div class="brow" onClick=${() => go("/player/" + x.uid)}
+        title=${`${x.why === "cover" ? "Backup for " + x.for : x.need ? "Needs minutes" : "Best remaining player"}; knows ${x.covers.join(", ")}`}>
+      <div class="bl"><span class="bp">${x.for}</span><b class="ell">${x.name}</b><span class="mute small">${x.age}</span>
+        <span class="small br">${f1(x.rating)}${x.condition != null ? html`<span class="mute"> · ${Math.round(x.condition)}%</span>` : ""}</span></div>
+      <div class="small mute bsub">${x.covers.join(" ")}${x.need ? html` · <span class="pos">${x.need}</span>` : null}${x.call_up ? html` <span class="tag blue">call up</span>` : null}</div></div>`)}
+    <p class="note">${open.length ? html`<span class="neg">No backup for ${open.join(", ")}. </span>` : null}A backup for every position first (the best keeper; elsewhere players who need minutes before better ones without), then first-team players short of sharpness or match points, then talents, then the best of the rest.</p></div>`;
+}
+
 export function BestXI() {
   const [big, setBig] = useState("auto");
   const { data, error, loading } = useApi("xi?big=" + big);
   if (loading && !data) return html`<${Loading}/>`;
   if (error) return html`<div class="callout">${error.message}. Set your formation in Settings and mark only truly unavailable players.</div>`;
-  const nf = data.next_fixture;
   return html`
-    <div class="toolbar">
-      <label class="f">Match<select value=${big} onChange=${(e) => setBig(e.target.value)}>
-        <option value="auto">Auto (next fixture)</option><option value="">League match</option>
-        <option value="100">Cup / mid-reputation knockout</option><option value="200">Final / Champions League KO</option></select></label>
-      <div class="small mute">${nf ? html`Next: <b>${date(nf.date)}</b> ${nf.home ? "vs" : "at"} <b>${nf.opponent}</b> · ${nf.competition} (${nf.tier})` : "No fixture read."}
-        · Important-Matches reputation applied: ${data.big_match_rep ?? "none (league)"}</div>
-    </div>
-    <div class="grid g2">
-      <div class="card"><h3>Today <span class="right">average rating ${f1(data.today.total)}</span></h3><${Pitch} xi=${data.today.xi}/>
-        <p class="note">${data.rested_today.length ? "Rotated out vs fresh XI: " + data.rested_today.join(", ") : "No rotation needed today."}
-          ${data.away_on_loan.length ? html`<br/>Out on loan (excluded): ${data.away_on_loan.join(", ")}` : null}</p></div>
-      <div class="card"><h3>If everyone were fresh <span class="right">average rating ${f1(data.fresh.total)}</span></h3><${Pitch} xi=${data.fresh.xi}/>
-        <p class="note">Rating in the slot (0–100) after position/foot penalties, adjusted for condition, sharpness, morale and fatigue (harness).
-          Hover a player for bench options.</p></div>
-    </div>
+    <${MatchBar} data=${data} big=${big} setBig=${setBig}/>
+    <div class="card"><h3>Today <span class="right small mute">average rating <b>${f1(data.today.total)}</b></span></h3>
+      <div class="xiwrap"><${Pitch} xi=${data.today.xi}/><${Bench} data=${data}/></div>
+      <p class="note">${data.rested_today.length ? "Rotated out vs the fresh XI: " + data.rested_today.join(", ") + ". " : ""}${data.away_on_loan.length ? "On loan (excluded): " + data.away_on_loan.join(", ") + ". " : ""}Rating in the slot (0–100) after position/foot penalties and match-day state; hover a player for alternatives.</p></div>
+    <details class="card" style="margin-top:14px"><summary><b>If everyone were fresh</b> <span class="small mute">average rating ${f1(data.fresh.total)}</span></summary>
+      <div style="max-width:560px;margin-top:10px"><${Pitch} xi=${data.fresh.xi}/></div></details>
     <div style="margin-top:14px"><${Engine}/></div>
     <div style="margin-top:14px"><${Elsewhere}/></div>`;
 }

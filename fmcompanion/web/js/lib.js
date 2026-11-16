@@ -87,6 +87,7 @@ export function Tags({ p }) {
     ${p.injury_until ? html`<span class="tag red" title="Injured in FM">injured → ${p.injury_until}</span>`
       : p.injured ? html`<span class="tag red">unavailable</span>` : null}
     ${p.team && p.team !== "First team" && p.team !== "On loan" && p.own ? html`<span class="tag">${p.team}</span>` : null}
+    ${p.intl_duty ? html`<span class="tag red" title="away on international duty">Int · ${p.intl_duty}</span>` : null}
     ${p.late_bloomer ? html`<span class="tag green">late bloomer</span>` : null}
     <${Interest} p=${p}/>
     ${p.readiness_fresh === false && p.condition == null ? html`<span class="tag amber" title="FM last refreshed fitness on ${p.readiness_updated || "?"}">fitness stale</span>` : null}`;

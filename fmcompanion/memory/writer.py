@@ -301,6 +301,34 @@ def set_position_training(changes: list[dict]) -> list[dict]:
     return out
 
 
+def clear_position_training(uids: list[int]) -> list[dict]:
+    """Switch off each player's position/role training the way FM does when you change it in its screen
+    (docs/re/position-training.md): the target record stays, its s16 +0x0A goes negative (the getter skips it)
+    and the old value moves to +0x0C. The player then has no position training (the user's rule 2026-11-16:
+    retraining happens through matches in that position, position training only pulls development towards role
+    attributes)."""
+    reader, src, t = _session()
+    w = FMWriter(src)
+    live = position_training(t)
+    out = []
+    for uid in uids:
+        v = live.get(uid)
+        if not v or not v["addr"]:
+            out.append({"uid": uid, "ok": True, "unchanged": True})
+            continue
+        old = src.read(v["addr"] + 0x0A, 4)
+        active = struct.unpack_from("<h", old, 0)[0]
+        if active <= 0:
+            out.append({"uid": uid, "ok": True, "unchanged": True})
+            continue
+        try:
+            w.write(v["addr"] + 0x0A, struct.pack("<hh", -active, active), old, f"position training off {uid}")
+            out.append({"uid": uid, "ok": True, "from": v["what"]})
+        except WriteError as e:
+            out.append({"uid": uid, "ok": False, "error": str(e)})
+    return out
+
+
 # ---------------------------------------------------------------------------- saved team selections
 def team_selections(t: "Targets") -> dict[int, list[dict]]:
     """TEAM row id (TEAM+0x08) -> [{addr, name, ids}] of the human's saved selections (docs/re/team-selections.md)."""

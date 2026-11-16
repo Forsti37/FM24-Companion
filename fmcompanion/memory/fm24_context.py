@@ -61,7 +61,9 @@ class SaveContext:
     shortlists: dict = field(default_factory=dict)       # list name -> [uid]
     targets: list = field(default_factory=list)          # [{uid, priority}]
     teams: list = field(default_factory=list)            # [{id, name, uids}] of your club
+    team_fixtures: dict = field(default_factory=dict)    # TEAM row id (TEAM+0x08) -> fixtures, every team you train
     board: list = field(default_factory=list)            # your club's board (docs/re/club-board.md)
+    intl_duty: dict = field(default_factory=dict)        # uid -> {start, end, nation}: away with a national team
     problems: list = field(default_factory=list)
 
 
@@ -160,6 +162,14 @@ class FM24Context:
                         "uids": uids})
         return out
 
+    def intl_duty(self) -> dict:
+        """Players of your teams away on international duty (docs/re/international-duty.md), keys as strings."""
+        from .intldutyprobe import on_duty_info
+        out = {}
+        for uid, info in on_duty_info(self.src, self.r, self).items():
+            out[str(uid)] = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in info.items()}
+        return out
+
     def board(self, club: int) -> list[dict]:
         """Chairman, directors, general manager: name, job, the chairman attributes, personality."""
         from .boardprobe import board
@@ -256,7 +266,13 @@ class FM24Context:
 
     # fixtures ----------------------------------------------------------------------------
     def fixtures(self, team: int) -> list[dict]:
-        out, seen = [], set()
+        return self.fixtures_for([team])[team]
+
+    def fixtures_for(self, teams: list[int]) -> dict[int, list[dict]]:
+        """Fixtures of several TEAMs in one pass over FM's fixture lists."""
+        want = set(teams)
+        found: dict[int, list] = {t: [] for t in teams}
+        seen = set()
         for g in self._globals(FIXTURES_SIG):
             wrapper = self.src.u64(g)
             mgr = self.src.u64(wrapper + 8) if wrapper else None
@@ -276,8 +292,10 @@ class FM24Context:
                         if not raw:
                             continue
                         home, away, fname = struct.unpack_from("<QQ", raw, 8) + (struct.unpack_from("<Q", raw, 0x20)[0],)
-                        if team not in (home, away):
+                        team = home if home in want else away if away in want else None
+                        if team is None:
                             continue
+                        out = found[team]
                         when = decode_packed(struct.unpack_from("<I", raw, 0x4C)[0])
                         comp = self.src.u64(fname + 0x18) if fname else None
                         cname = self._entry(self.src.u64(comp + 0x48)) if comp else ""
@@ -292,8 +310,11 @@ class FM24Context:
                                     "opponent": self._entry(self.src.u64(oclub + 0xC0)) if oclub else "",
                                     "score": [raw[0x64], raw[0x68]] if result else None, "year": year,
                                     "comp_rep": crep if 0 < crep <= 200 else None})
-        uniq = {(f["date"], f["opponent"], f["competition"]): f for f in out}
-        return sorted(uniq.values(), key=lambda f: f["date"] or "")
+        res = {}
+        for t, out in found.items():
+            uniq = {(f["date"], f["opponent"], f["competition"]): f for f in out}
+            res[t] = sorted(uniq.values(), key=lambda f: f["date"] or "")
+        return res
 
     # shortlists / targets ----------------------------------------------------------------
     def shortlists(self, human: int) -> dict:
@@ -342,14 +363,21 @@ class FM24Context:
                          ("shortlists", lambda: self.shortlists(staff)),
                          ("targets", lambda: self.targets(staff)),
                          ("teams", lambda: self.teams(club)),
-                         ("board", lambda: self.board(club))):
+                         ("board", lambda: self.board(club)),
+                         ("intl_duty", lambda: self.intl_duty())):
             try:
                 setattr(ctx, name, fn())
             except Exception as e:                       # pragma: no cover - live only
                 ctx.problems.append(f"{name}: {e}")
         try:
             squad_persons = []                           # every team you train: first team, academy, B team
-            for tm in self.managed_teams(person, team, club):
+            managed = self.managed_teams(person, team, club)
+            try:
+                fx = self.fixtures_for(managed)
+                ctx.team_fixtures = {str(self.src.u32(tm + 0x08)): fx[tm] for tm in managed}
+            except Exception as e:                       # pragma: no cover
+                ctx.problems.append(f"team fixtures: {e}")
+            for tm in managed:
                 if self.src.u64(tm + TEAM_CLUB) != club:     # B team of its own club (FC Liefering): its squad too
                     uids = [self.src.u32(p + PERSON_IN_PLAYER + 0x0C) for p in self._vec(tm + TEAM_SQUAD, 512)
                             if (p + PERSON_IN_PLAYER) in self.persons]

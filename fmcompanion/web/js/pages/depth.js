@@ -1,4 +1,4 @@
-import { html, useState, useEffect, api, Seg, Loading, Err, MetaV, Table, go, toast } from "../lib.js";
+import { html, useState, useEffect, useApi, api, Seg, Loading, Err, MetaV, Table, PLink, go, toast } from "../lib.js";
 
 const ROLE_INFO = { start: "Starter", backup: "Backup", backup2: "Backup 2", talent1: "Talent 1", talent2: "Talent 2" };
 const talentRole = (r) => r.startsWith("talent");
@@ -73,6 +73,27 @@ function Others({ rows, title }) {
     <${Table} cols=${cols} rows=${rows} sort=${{ k: "pa", dir: "desc" }} onRow=${(r) => go("/player/" + r.uid)}/></div>`;
 }
 
+// Your first XI in 1, 3 and 5 seasons (future.py): growth, decline from 31, positions still to learn counted as
+// learned. It decides which position the B team and U18 play a talent in.
+function Future() {
+  const { data, error, loading } = useApi("future");
+  if (loading && !data) return html`<${Loading}/>`;
+  if (error) return html`<${Err} e=${error}/>`;
+  const hs = data.horizons;
+  const cell = (c) => c ? html`<${PLink} p=${c}/> <span class="mute small">${c.age}</span> <b>${c.rating}</b>` : "–";
+  return html`<div class="card" style="margin-bottom:14px"><h3>Projected first XI</h3>
+      <div class="tbl-wrap"><table><thead><tr><th>Slot</th>${hs.map((h) => html`<th>${data.game_year + h} (+${h})</th>`)}</tr></thead>
+        <tbody>${data.squads[String(hs[0])].map((c, i) => html`<tr><td><b>${c.slot}</b></td>${hs.map((h) => html`<td>${cell(data.squads[String(h)][i].start)}</td>`)}</tr>`)}</tbody></table></div>
+      <p class="note">Every player of your club projected season by season (harness growth with regular games, decline from 31). One
+        assignment per season picks the strongest XI; a position still to learn counts as learned after FM's one-off cut.</p></div>
+    <div class="card"><h3>Retraining for that XI <span class="right small mute">${data.targets.length}</span></h3>
+      ${data.targets.length ? html`<div class="tbl-wrap"><table><thead><tr><th>Player</th><th class="num">Age</th><th>Plays now</th><th>Learns</th><th>In the XI of</th></tr></thead>
+        <tbody>${data.targets.map((t) => html`<tr><td class="name"><${PLink} p=${t}/></td><td class="num">${t.age}</td><td class="small mute">${t.positions.join(" ")}</td>
+          <td><b>${t.slot}</b></td><td class="small">${t.horizons.map((h) => data.game_year + h).join(", ")}</td></tr>`)}</tbody></table></div>`
+        : html`<div class="empty">No talent needs a new position for the projected XI.</div>`}
+      <p class="note">Only where it makes the first eleven stronger. The B team and U18 line them up there (depth chart, saved lineups) so they learn it by playing.</p></div>`;
+}
+
 export function Depth() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -89,10 +110,10 @@ export function Depth() {
   const reset = () => confirm("Remove all your pins and go back to the proposal?") && api("depth/reset", {}).then(done);
   return html`
     <div class="toolbar"><${Seg} value=${tab} onChange=${(v) => { setTab(v); setSel(null); }}
-        options=${[...data.teams.map((t) => [t.key, t.label]), ["rest", `Not assigned (${data.unassigned.length})`]]}/>
+        options=${[...data.teams.map((t) => [t.key, t.label]), ["future", "First XI in 1 / 3 / 5 seasons"], ["rest", `Not assigned (${data.unassigned.length})`]]}/>
       <span class="small mute">Formation ${data.formation.join(" ")} · one player per team</span>
       <button class="btn sm ghost" style="margin-left:auto" onClick=${reset}>Reset pins</button></div>
-    ${team ? html`<${TeamView} team=${team} sel=${sel} setSel=${setSel}/>` : html`
+    ${tab === "future" ? html`<${Future}/>` : team ? html`<${TeamView} team=${team} sel=${sel} setSel=${setSel}/>` : html`
       <${Others} rows=${data.unassigned} title="Not in any team"/>
       ${data.excluded.length ? html`<div style="margin-top:14px"><${Others} rows=${data.excluded} title="Left out by you"/></div>` : null}`}
     ${selSlot ? html`<${Picker} team=${selTeam} slot=${selSlot} role=${sel.role} cell=${selSlot[sel.role]} onDone=${done} onClose=${() => setSel(null)}/>` : null}`;

@@ -78,6 +78,15 @@ C_CLAUSES = 0x60
 # bit 6 probably "not for sale" (not verified); +0x48 packed date the status was set.
 C_STATUS, C_STATUS_DATE = 0x4F, 0x48
 CLAUSE_RELEASE, CLAUSE_RELEASE_FOREIGN = 0, 1
+# Contract type and pending contract (docs/re/contract-type.md, 2026-11-16). There is no stored type byte: FM's
+# FULL_CONTRACT label "Youth Contract" is the fixed youth wage (rule weekly_wage_for_youth_contract, 55 GBP = EUR 65)
+# on a contract without bonus/clause vector. A contract already agreed for the future ("Provisionally agreed to sign ...")
+# is a second FULL_CONTRACT at [[[Person+0x98]+0x10]+0xA0].
+FULL_CONTRACT_VTABLE_RVA, BASIC_CONTRACT_VTABLE_RVA = 0x5667C88, 0x5668198
+YOUTH_CONTRACT_WAGE = 55
+C_START = 0x3C                    # FULL_CONTRACT: packed start date (UI-matched: Haufe 14/6/2035)
+H_PENDING_NODE, PENDING_NODE_BLOCK, PENDING_BLOCK_CONTRACT = 0x98, 0x10, 0xA0
+PENDING_AFTER_CURRENT = 0xB8      # the agreed next FULL_CONTRACT follows the current one in memory (docs/re/contract-type.md)
 
 # Club objects (complete CLUB). Profile values UI-matched for Salzburg and Blau Weiss Linz.
 CLUB_ID, CLUB_NAME = 0x0C, 0xC0
@@ -383,6 +392,8 @@ class FM24Reader:
             info["founded"] = year if 1800 < year < 2200 else None
             fac = {k: raw[off] for k, off in PROFILE_FACILITIES.items()}
             info["facilities"] = fac if all(1 <= v <= 20 for v in fac.values()) else None
+            # +0x121: a 1..20 club value in FM's ceiling re-roll score, (v - 10)/3 (docs/re/development-ceiling.md)
+            info["reroll_club_value"] = raw[0x121] if 1 <= raw[0x121] <= 20 else None
         info["finances"] = self.club_finances(club)
         cache[club] = info
         return info
@@ -412,6 +423,41 @@ class FM24Reader:
             if (today is None or until > today) and (best is None or until > best):
                 best = until
         return best.isoformat() if best else None
+
+    def contract_type(self, cb: bytes, wage: Optional[int]) -> str:
+        """"youth" (fixed youth wage, no clause vector), else "full_time". UI-verified for Youth: Mitru, Philipp;
+        Full Time: Haufe, Goeres. Part-time/amateur/non-contract values are not verified (docs/re/contract-type.md)."""
+        if wage == YOUTH_CONTRACT_WAGE and not any(cb[C_CLAUSES:C_CLAUSES + 8]):
+            return "youth"
+        return "full_time"
+
+    def pending_contract(self, person: int, current: int, today: Optional[date] = None) -> Optional[dict]:
+        """The contract the player has provisionally agreed to sign: {wage (GBP), start, end} or None.
+        Two places: the node path (Person+0x98 -> +0x10 -> +0xA0), and -- for players whose node is empty (Maccari,
+        Sioud, 37 of 111 at Salzburg, 2026-11-16) -- the FULL_CONTRACT allocated right after the current one
+        (current + 0xB8, 74 of 74 node-path hits there too), taken only when it points back at him and starts
+        after today (older objects there are his previous contracts)."""
+        node = self.src.u64(person + H_PENDING_NODE)
+        block = self.src.u64(node + PENDING_NODE_BLOCK) if node else 0
+        pc = self.src.u64(block + PENDING_BLOCK_CONTRACT) if block else 0
+        if pc and pc != current:
+            got = self._pending_at(pc, person, None)
+            if got:
+                return got
+        return self._pending_at(current + PENDING_AFTER_CURRENT, person, today or date(1950, 1, 1)) if current else None
+
+    def _pending_at(self, pc: int, person: int, after: Optional[date]) -> Optional[dict]:
+        cb = self.src.read(pc, C_EXPIRES + 4)
+        if not cb or struct.unpack_from("<Q", cb, 0)[0] != self.src.module_range()[0] + FULL_CONTRACT_VTABLE_RVA:
+            return None
+        if struct.unpack_from("<Q", cb, 8)[0] != person:           # back-pointer to the player
+            return None
+        start = _packed_date(struct.unpack_from("<I", cb, C_START)[0])
+        end = _packed_date(struct.unpack_from("<I", cb, C_EXPIRES)[0])
+        if not start or start.year < 1950 or (after is not None and start <= after):
+            return None
+        return {"wage": struct.unpack_from("<i", cb, 0x18)[0], "start": start.isoformat(),
+                "end": end.isoformat() if end and end.year >= 1950 else None}
 
     def clauses(self, contract: int) -> dict[int, int]:
         """Release-clause records of a FULL_CONTRACT: {type: GBP} for types 0 and 1 (positive values only)."""
@@ -463,7 +509,7 @@ class FM24Reader:
 
         def contract_club(contract: int):
             """(club name, club id, wage, club pointer, contract bytes) — one read per contract, clubs cached."""
-            cb = self.src.read(contract, C_STATUS + 1)
+            cb = self.src.read(contract, C_CLAUSES + 8)
             if not cb:
                 return "", None, None, None, None
             team = struct.unpack_from("<Q", cb, 0x10)[0]
@@ -477,6 +523,7 @@ class FM24Reader:
             return name, cid, wage, clubp, cb
 
         club, club_id, wage, expires, release, status = "", None, None, None, {}, 0
+        ctype, pending = None, None
         contract, loan_holder = struct.unpack_from("<QQ", blob, h + H_CONTRACT)
         if contract:
             club, club_id, wage, clubp, cb = contract_club(contract)
@@ -487,6 +534,9 @@ class FM24Reader:
             expires = exp_d.isoformat() if exp_d and exp_d.year >= 1950 else None   # 1900-01-02 = none
             release = self.clauses(contract)
             status = cb[C_STATUS] if cb and len(cb) > C_STATUS else 0
+            if cb and len(cb) >= C_CLAUSES + 8:
+                ctype = self.contract_type(cb, wage)
+            pending = self.pending_contract(person, contract, today)
         loan_club = None
         if loan_holder:                       # Person+0xD0 -> holder -> loan contract (fm24bot)
             loan = self.src.u64(loan_holder)
@@ -531,7 +581,7 @@ class FM24Reader:
             "pa": pa if 0 < pa <= 200 else None,
             "pa_range_code": pa if pa < 0 else None,
             "value": value if 0 < value < 0xFFFFFFFF else None,     # 0xFFFFFFFF: the UI shows a range
-            "wage": wage, "contract_expires": expires,
+            "wage": wage, "contract_expires": expires, "contract_type": ctype, "pending_contract": pending,
             "release_clause": release.get(CLAUSE_RELEASE), "release_clause_foreign": release.get(CLAUSE_RELEASE_FOREIGN),
             "transfer_listed": bool(status & 1), "loan_listed": bool(status & 2), "status_flags": status,
             "nation": self.nation(nat_ptr), "second_nation": (cits[0] if cits else None), "citizenships": cits,

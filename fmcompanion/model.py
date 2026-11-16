@@ -36,7 +36,10 @@ def slot_side(slot: str) -> Optional[str]:
     return None
 
 
-@dataclass
+_VAL: dict = {}                      # canonical float objects for attribute values (memory)
+
+
+@dataclass(slots=True)
 class Player:
     uid: int
     name: str
@@ -65,7 +68,10 @@ class Player:
     club_id: Optional[int] = None
     projected_ability: Optional[int] = None
     dev_ceiling: Optional[int] = None      # FM's hidden growth ceiling 1..5 (Player +0x263, see ceiling.py)
-    first_pro_age: Optional[int] = None    # age at his first professional contract; None = still a youth contract
+    first_pro_age: Optional[int] = None    # Player +0x262: set once FM processes a first pro contract (255/None for most
+                                           # database pros too, so not a contract test: use youth_contract)
+    contract_type: Optional[str] = None    # "youth" (fixed youth wage, no bonuses) / "full_time" (docs/re/contract-type.md)
+    pending_contract: Optional[dict] = None   # provisionally agreed next contract {wage, start, end}
     match_points: Optional[int] = None     # match points of the running development month
     match_points_last: Optional[int] = None  # the last development month's total
     match_count: Optional[int] = None         # matches in the running / last development month (+0x1BB / +0x1BA)
@@ -86,6 +92,7 @@ class Player:
     release_clause_foreign: Optional[int] = None  # GBP, release clause for foreign clubs (type 1)
     team: Optional[str] = None             # own club only: "First team", academy/reserve name, "On loan"
     interest: list = field(default_factory=list)   # club ids interested in him (Player+0x350, docs/re/club-targets.md)
+    intl_duty: Optional[str] = None                # away with this national team (FM's "Int"), until FM releases him
     fm_teams: list = field(default_factory=list)   # FM squads he is in: "first", academy name, "b" (B team)
 
     @property
@@ -113,8 +120,15 @@ class Player:
 
     @property
     def available(self) -> bool:
-        """Can play for you this week: not injured, not loaned out."""
-        return not self.injured and not self.loan_club
+        """Can play for you this week: not injured, not loaned out, not away with a national team."""
+        return not self.injured and not self.loan_club and not self.intl_duty
+
+    @property
+    def youth_contract(self) -> bool:
+        """Still on a youth contract with no professional one agreed (older dumps: the +0x262 marker)."""
+        if self.contract_type is not None:
+            return self.contract_type == "youth" and not self.pending_contract
+        return self.first_pro_age is None
 
     @property
     def is_gk(self) -> bool:
@@ -140,7 +154,10 @@ class Player:
     @staticmethod
     def from_dict(d: dict) -> "Player":
         keys = Player.__dataclass_fields__.keys()
-        return Player(**{k: v for k, v in d.items() if k in keys})
+        p = Player(**{k: v for k, v in d.items() if k in keys})
+        if p.attributes:                 # 335k players x ~60 attributes: share one float object per value
+            p.attributes = {k: _VAL.setdefault(v, v) if isinstance(v, float) else v for k, v in p.attributes.items()}
+        return p
 
 
 # ---------------------------------------------------------------------------------------------

@@ -32,6 +32,8 @@ const ICONS = {
   interest: I(html`<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/>`),
   sell: I(html`<path d="M3 12l9-9h8v8l-9 9z"/><circle cx="16" cy="8" r="1.5"/>`),
   renew: I(html`<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>`),
+  moves: I(html`<path d="M7 4v13M3 13l4 4 4-4"/><path d="M17 20V7M13 11l4-4 4 4"/>`),
+  national: I(html`<path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/>`),
   dev: I(html`<path d="M4 19l5-6 4 3 7-9"/><path d="M15 7h5v5"/>`),
   lab: I(html`<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>`),
   settings: I(html`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 0 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H3a2 2 0 0 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3a2 2 0 0 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7H21a2 2 0 0 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1.3z"/>`),
@@ -69,9 +71,9 @@ function Live({ s }) {
   const behind = live.ram_date && s.game_date && live.ram_date > s.game_date;
   return html`<div class="live">
     <span class="dot ${dumping ? "busy" : live.running ? "on" : ""}"></span>
-    ${dumping ? "Reading the game…" : live.running ? html`FM24 at <b>${date(live.ram_date)}</b>${behind ? html` <span class="warn">· data from ${date(s.game_date)}</span>` : null}`
+    ${dumping ? "Reading the game…" : live.writing ? html`Writing into FM… <span class="mute small">${live.writing_step || ""}</span>` : live.running ? html`FM24 at <b>${date(live.ram_date)}</b>${behind ? html` <span class="warn">· data from ${date(s.game_date)}</span>` : null}`
       : html`FM24 not detected · data from ${date(s.game_date)}`}
-    <button class="btn sm" disabled=${dumping} onClick=${dump}>Read now</button>
+    <button class="btn sm" disabled=${dumping || live.writing} onClick=${dump}>Read now</button>
   </div>`;
 }
 
@@ -117,6 +119,7 @@ function Shell() {
       <div class="brand"><div class="logo">FM</div><div>Companion<div class="tiny mute" style="font-weight:400">${s.club || "no save read yet"}</div></div></div>
       <nav class="nav">${NAV.filter((n) => n === null || n[0] !== "lab" || s.experiments).map((n) => n === null ? html`<div class="sep"></div>` : html`
         <a href="#${n[1]}" class=${("/" + first) === n[1] || (n[1] === "/" && !first) ? "on" : ""}>${ICONS[n[0]]}${n[2]}
+          ${n[0] === "inbox" && unseen.todos ? html`<span class="badge" title="to-dos in FM">${unseen.todos}</span>` : null}
           ${n[0] === "inbox" && unseen.alerts ? html`<span class="badge" title="new alerts">${unseen.alerts}</span>` : null}
           ${n[0] === "inbox" && unseen.changes ? html`<span class="badge soft" title="unseen changes">${unseen.changes > 999 ? "999+" : unseen.changes}</span>` : null}
         </a>`)}</nav>

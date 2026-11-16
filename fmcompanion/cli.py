@@ -68,7 +68,7 @@ def main(argv=None):
     elif a.cmd == "demo":
         from .demo import demo_records
         cfg = store.load_config(); cfg["club"] = "Demo FC"; store.save_config(cfg)
-        store.save_snapshot(demo_records(), source="demo")
+        store.save_snapshot(demo_records(), source="demo", json_now=True)
         from .analysis import after_dump
         after_dump(store.load_snapshot(), notify=False)
         print("Demo snapshot written; run `fmc serve`.")
@@ -83,7 +83,7 @@ def main(argv=None):
         from .memory.calibrate import FieldMap, extract_with_fieldmap
         from .memory.process import Win32Process
         recs = extract_with_fieldmap(Win32Process(), FieldMap.load(a.fieldmap))
-        print("Snapshot:", store.save_snapshot(recs, source="calibrated"))
+        print("Snapshot:", store.save_snapshot(recs, source="calibrated", json_now=True))
     elif a.cmd == "harness":
         cfg = store.load_config(); cfg["fm24ctl"] = a.path; store.save_config(cfg)
         print("fm24ctl set to", a.path)

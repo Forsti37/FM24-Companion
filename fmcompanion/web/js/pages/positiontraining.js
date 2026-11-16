@@ -78,12 +78,10 @@ export function PositionTraining() {
         <button class="btn sm ghost" onClick=${() => toggle(rows.map((r) => r.uid), false)}>Stop managing all shown</button></div>
       <div class="tbl-wrap"><table><thead><tr><th title="managed by the app">App</th><th>Player</th><th>Team</th><th>Natural</th><th>Training now</th><th>Proposal (slot)</th><th>Position</th><th>Role</th><th>Duty</th><th>Why</th><th></th></tr></thead>
         <tbody>${rows.map((r) => html`<${Row} key=${r.uid} r=${r} roles=${data.roles} duties=${data.duties} managed=${man.has(r.uid)} toggle=${toggle}/>`)}</tbody></table></div>
-      <p class="note">Proposal: always a slot of your formation, with the role and duty set above, chosen for the long run:
-        where the depth chart plans him (one assignment for the whole squad; B team and U18 by peak, new positions included),
-        else the slot where his peak beats the weakest player the depth chart plans there by the most (a new position must win by a margin),
-        else the slot with his best peak (a new position only up to the learnable age from Settings). A new position is written as a fresh training record the way
-        FM's own screen starts one (today's date, familiarity at the new position); role and duty changes only touch the key. Ticked players ("App") get role and duty
-        set right away and after every read. Every write is logged (Settings → Write log).</p></div>
+      <p class="note"><b>Ticked players ("App") get no position training at all:</b> after every read the app switches it off the
+        way FM does when you change it. Position training pulls a player's development towards his role's attributes; a new
+        position is learned by playing there instead: the B team and U18 lineups put players the plan wants in a new position
+        there in development matches. "Set in FM" still writes a training by hand. Every write is logged (Settings → Write log).</p></div>
     ${data.missing.length ? html`<div class="card"><h3>Set a position training once in FM <span class="right">${data.missing.length}</span></h3>
       <table><tbody>${data.missing.map((r) => html`<tr><td class="name"><a href=${"#/player/" + r.uid}>${r.name}</a></td>
         <td class="small">${r.team || "–"}</td><td class="small"><b>${r.proposal}</b></td><td class="small mute">${r.why}</td></tr>`)}</tbody></table>

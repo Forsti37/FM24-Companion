@@ -12,8 +12,9 @@ you.
 
 - **Ratings ("Meta")** per player and position, built from match-engine measurements (see `RESEARCH_PUBLIC.md`),
   shown 0–100 per position. Weights can be changed in Settings.
-- **Squad**: depth chart for your first team, B team and U18; best XI for today (condition and sharpness included);
-  talents and their peak; retraining candidates.
+- **Squad**: depth chart for your first team, B team and U18; best XI for today (condition and sharpness included)
+  with a full match-day bench and a win/draw/loss estimate for the next match; your first XI projected 1 / 3 / 5
+  seasons ahead, which decides where talents play and what they retrain to; talents and their peak.
 - **Development**: monthly growth from match points, the best individual training focus per player, training-load
   view of your weekly schedules, friendly planner up to the end of the season.
 - **Transfers**: upgrades for your XI today or at their peak, release clauses, asking-price estimate, bargains and
@@ -33,7 +34,8 @@ Each of these is switched on separately in **Settings → Writing into FM**:
 | Shortlists | three shortlists (youth, upgrades, bargains) |
 | Transfer / loan list | puts sell candidates on the transfer list and loan candidates on the loan list |
 
-Position training is written only when you click it. Every write checks the old value, reads the new one back and is
+For the players you hand to the app on the Position training page, it switches FM's position training off: new
+positions are learned by playing there in the B team and U18 lineups. Every write checks the old value, reads the new one back and is
 logged (Settings → Write log). Writing is refused on any FM build other than the supported one.
 
 ## Install

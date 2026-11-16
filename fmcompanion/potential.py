@@ -71,10 +71,23 @@ def fast_peak(p: Player) -> float:
     return meta(grown(p, gain)) if gain > 0.5 else meta(p)
 
 
+_EXACT: dict = {}
+
+
 def exact_peak(p: Player) -> float:
+    """Month-by-month projection (~2 ms). Remembered per player and input state, so the transfer rankings, the
+    shortlists and the pages of one read compute each player once."""
+    key = (p.uid, p.ca, p.ca_limit, p.growth_age, tuple(sorted((p.attributes or {}).items())))
+    hit = _EXACT.get(key)
+    if hit is not None:
+        return hit
     age = p.growth_age if p.growth_age is not None else 25
     seasons = max(1, min(10, GROWTH_END_AGE - age))
-    return float(project_best(p, GAMES_PER_MONTH, seasons)["peak_meta"])
+    v = float(project_best(p, GAMES_PER_MONTH, seasons)["peak_meta"])
+    if len(_EXACT) > 50_000:
+        _EXACT.clear()
+    _EXACT[key] = v
+    return v
 
 
 def by_position(p: Player, peak: float) -> dict[str, float]:

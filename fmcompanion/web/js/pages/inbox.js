@@ -25,7 +25,7 @@ function Section({ title, rows, extra, onSeen, minPeak, unseenOnly }) {
 
 export function Inbox({ query }) {
   const s = useStatus();
-  const [tab, setTab] = useState(query.tab || "alerts");
+  const [tab, setTab] = useState(query.tab || "todos");
   const [unseenOnly, setUnseenOnly] = useState(true);
   const [minPeak, setMinPeak] = useState("");
   const [bi, setBi] = useState(0);
@@ -37,12 +37,27 @@ export function Inbox({ query }) {
   const batches = data.batches;
   const b = batches[bi];
   const filters = html`<div class="toolbar">
-    <${Seg} value=${tab} onChange=${setTab} options=${[["alerts", `Potential alerts (${data.alerts.filter((a) => !a.seen).length})`], ["changes", "Changes"]]}/>
+    <${Seg} value=${tab} onChange=${setTab} options=${[["todos", `To do in FM (${data.todos.filter((x) => !x.seen).length})`], ["alerts", `Potential alerts (${data.alerts.filter((a) => !a.seen).length})`], ["changes", "Changes"]]}/>
     <label class="switch"><input type="checkbox" checked=${unseenOnly} onChange=${(e) => setUnseenOnly(e.target.checked)}/>unseen only</label>
     <label class="f">Min peak<input style="width:70px" value=${minPeak} onInput=${(e) => setMinPeak(e.target.value)}/></label>
   </div>`;
+  if (tab === "todos") {
+    const rows = data.todos.filter((x) => !unseenOnly || !x.seen);
+    const KIND = { contract: "Contract", squad: "Squad move", error: "Error" };
+    const cols = [{ k: "kind", t: "", f: (x) => html`<span class="tag ${x.kind === "squad" ? "blue" : x.kind === "error" ? "red" : "amber"}">${KIND[x.kind] || x.kind}</span>` },
+      { k: "name", t: "Player", cls: "name", f: (x) => x.uid ? html`<${PLink} p=${x}/>` : "–" }, { k: "age", t: "Age", num: true },
+      { k: "action", t: "To do", f: (x) => html`<b>${x.action}</b>` }, { k: "why", t: "Why", f: (x) => html`<span class="small mute">${x.why || ""}</span>` },
+      { k: "seen", t: "", nosort: true, f: (x) => x.seen ? html`<span class="mute small">dismissed</span>`
+        : html`<button class="btn sm" onClick=${(e) => { e.stopPropagation(); seen({ kind: "todos", keys: [x.key] }); }}>✓ dismiss</button>` }];
+    return html`${filters}
+      <div class="row" style="margin-bottom:8px"><span class="small mute">Contracts and squad moves from the latest read. An item goes away by itself once a read shows it done; dismiss hides it until the situation changes.</span><div class="grow"></div>
+        ${rows.some((x) => !x.seen) ? html`<button class="btn sm" onClick=${() => seen({ kind: "todos", all: true })}>Dismiss all</button>` : null}</div>
+      <${Table} cols=${cols} rows=${rows} sort=${{ k: "kind", dir: "asc" }} onRow=${(x) => x.uid && go("/player/" + x.uid)}
+        rowClass=${(r) => (r.seen ? "seen" : "")} empty="Nothing to do in FM."/>`;
+  }
   if (tab === "alerts") {
     const cols = [...base, { k: "date", t: "Found", f: (a) => date(a.date) },
+      { k: "position", t: "At", f: (a) => html`${a.position || ""}${a.learn ? html` <span class="tag blue" title="He hasn't learned this position yet: his peak after FM's retraining cut clears the threshold by the retrain margin">retrain</span>` : null}` },
       { k: "threshold", t: "Threshold", num: true, f: (a) => html`${a.threshold}${a.national || a.austrian ? html`<span class="tag">nation</span>` : null}` },
       { k: "seen", t: "", nosort: true, f: (a) => a.seen ? html`<span class="mute small">seen</span>`
         : html`<button class="btn sm" onClick=${(e) => { e.stopPropagation(); seen({ kind: "alerts", uids: [a.uid] }); }}>✓ seen</button>` }];
@@ -58,14 +73,14 @@ export function Inbox({ query }) {
   return html`${filters}
     <div class="row" style="margin-bottom:6px">
       <label class="f">Between reads<select value=${bi} onChange=${(e) => setBi(+e.target.value)}>${batches.map((x, i) => html`<option value=${i}>
-        ${date(x.from)} → ${date(x.to)} (${["new", "transfers", "ca_jumps", "interest"].reduce((n, k) => n + (x[k] || []).filter((r) => !r.seen).length, 0)} unseen)</option>`)}</select></label>
+        ${date(x.from)} → ${date(x.to)} (${["transfers", "ca_jumps", "interest"].reduce((n, k) => n + (x[k] || []).filter((r) => !r.seen).length, 0)} unseen)</option>`)}</select></label>
       <div class="grow"></div>
       <button class="btn sm" onClick=${() => seen({ batch: b.to, all: true })}>Mark this read seen</button>
       <button class="btn sm" onClick=${() => seen({ all: true })}>Mark everything seen</button>
     </div>
     ${b.interest && b.interest.length ? html`<${Section} title="New club interest in your players" rows=${b.interest} onSeen=${onSeen} minPeak="" unseenOnly=${unseenOnly}
       extra=${[{ k: "new_clubs", t: "Newly interested", nosort: true }]}/>` : null}
-    <${Section} title="New players" rows=${b.new} extra=${[]} onSeen=${onSeen} minPeak=${minPeak} unseenOnly=${unseenOnly}/>
+    <p class="small mute">Only your players, your shortlists and your transfer targets. New players worth a look come as potential alerts.</p>
     <${Section} title="Transfers" rows=${b.transfers} onSeen=${onSeen} minPeak=${minPeak} unseenOnly=${unseenOnly}
       extra=${[{ k: "from_club", t: "From" }, { k: "to_club", t: "To" }]}/>
     <${Section} title="CA jumps" rows=${b.ca_jumps} onSeen=${onSeen} minPeak=${minPeak} unseenOnly=${unseenOnly}

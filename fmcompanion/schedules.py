@@ -52,8 +52,75 @@ def plan_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset()
     return out
 
 
+# The app's own week (rules.own_schedule), built from FM's session file (session_item_effects): only Match Practice
+# (+2) and Match Focus (+1) raise sharpness, Recovery (+1) and Rest (+2) raise condition, Rest costs 3 sharpness.
+MATCH_PRACTICE, MATCH_FOCUS, MATCH_TACTICS = CODE["Match Practice"], CODE["Match Focus"], CODE["Match Tactics"]
+REST, TRAVEL = CODE["Rest"], CODE["Travel"]
+DAY_BEFORE = [MATCH_FOCUS, MATCH_TACTICS, RECOVERY]          # sharp and fresh for the match
+DAY_AFTER = [RECOVERY, RECOVERY, REST]                        # condition back
+# Match Focus / Match Tactics are match preparation: FM keeps them only on the day before a match and shows any
+# other day's as "Overall" (seen 2026-11-16), so the other days use Match Practice and Recovery only
+TWO_BEFORE = [MATCH_PRACTICE, RECOVERY, RECOVERY]
+FREE = [MATCH_PRACTICE, RECOVERY, RECOVERY]                   # first slot becomes Attacking up to the target, the
+                                                              # Match Practice then moves to the second slot
+
+
+def own_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset(), target: int = None,
+             competitive: set = None) -> list[list[int]]:
+    """A whole week from the app's rules instead of FM's template: match days stay as FM has them, travel days keep
+    their Travel slot(s); the day after a match recovers.
+
+    First team (match readiness first: condition and sharpness move results most in the harness): the two days before
+    a match sharpen, free days get Match Practice with Attacking up to the target.
+
+    B team / U18 (development: CA from Attacking up to the category cap, ~3 a week, harness T17; match points from
+    minutes, so players must be fresh enough to play them): match preparation only before a match the team should
+    win (`competitive`: day indexes, rules.win_competitions); before friendlies and development games Recovery
+    instead, since sharpness doesn't grow them. Attacking goes on free days first, then two days before a match, then
+    the day before a development game; never the day after a match or before a competitive one."""
+    target = TARGET_ATTACKING.get(kind, 0) if target is None else target
+    dev = kind != "first"
+    comp = set(fixture_days) if competitive is None else set(competitive)
+    out = [list(d) for d in codes]
+    match_days = {i for i, d in enumerate(out) if any(c in MATCH_CODES for c in d)} | set(fixture_days)
+    slots = {}                         # day -> priority for an Attacking session (lower first), None = never
+    plan = {}
+    for i in range(len(out)):
+        if i in match_days:
+            continue
+        if i - 1 in match_days:
+            plan[i], slots[i] = list(DAY_AFTER), None
+        elif i + 1 in match_days:
+            if not dev or (i + 1) in comp:
+                plan[i], slots[i] = list(DAY_BEFORE), None
+            else:
+                plan[i], slots[i] = [RECOVERY, RECOVERY, RECOVERY], 3
+        elif i + 2 in match_days:
+            plan[i], slots[i] = list(TWO_BEFORE), (2 if dev else None)
+        else:
+            plan[i], slots[i] = list(FREE), 1
+        if any(c == TRAVEL for c in out[i]):
+            slots[i] = None                    # no development session on a travel day
+    have = 0
+    for i in sorted((d for d, s in slots.items() if s is not None), key=lambda d: (slots[d], d)):
+        if have >= target:
+            break
+        plan[i] = [ATTACKING] + [c for c in plan[i] if c != REST][:1] + [RECOVERY]
+        if plan[i][1] == ATTACKING:
+            plan[i][1] = RECOVERY
+        have += 1
+    for i, new in plan.items():
+        d = out[i]
+        if any(c == TRAVEL for c in d):
+            it = iter([c for c in new if c != ATTACKING] or new)
+            out[i] = [c if c == TRAVEL else next(it, RECOVERY) for c in d]
+        else:
+            out[i] = new
+    return out
+
+
 def plan_weeks(weeks: list[dict], kind: str, today: str, horizon: int = 8, fixtures: list = (),
-               target: int = None) -> list[dict]:
+               target: int = None, own: bool = False, competitive: list = None) -> list[dict]:
     """The next `horizon` stored weeks from today with their planned codes and the changes. `fixtures`: the team's
     fixture dates (ISO), match days even when the week's codes don't show the match."""
     from datetime import date
@@ -62,7 +129,13 @@ def plan_weeks(weeks: list[dict], kind: str, today: str, horizon: int = 8, fixtu
     out = []
     for w in future:
         m = date.fromisoformat(w["monday"])
-        new = plan_week(w["codes"], kind, {(d - m).days for d in fx if 0 <= (d - m).days < 7}, target)
+        days = {(d - m).days for d in fx if -2 <= (d - m).days < 9}      # neighbours across week edges
+        if own:
+            comp = None if competitive is None else {(d - m).days for d in
+                                                     {date.fromisoformat(f[:10]) for f in competitive if f}}
+            new = own_week(w["codes"], kind, days, target, comp)
+        else:
+            new = plan_week(w["codes"], kind, days, target)
         changes = [(d, k, SESSIONS.get(w["codes"][d][k], str(w["codes"][d][k])), SESSIONS.get(new[d][k], str(new[d][k])))
                    for d in range(7) for k in range(3) if new[d][k] != w["codes"][d][k]]
         out.append({"monday": w["monday"], "name": w.get("name"), "codes": new, "changes": changes,

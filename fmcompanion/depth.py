@@ -101,9 +101,29 @@ def _assign(slots: list[int], pool: list[Player], score) -> dict[int, tuple[Play
     return out
 
 
+FUTURE_BONUS = 1.5     # league points: a talent in the slot the projected first team wants him in (future.py)
+
+
+def team_points(p: Player, slot: str, team: str, cache: dict, targets: Optional[dict]) -> float:
+    """B team / U18 pick: squad_points, but a talent whose projected first-team slot (future.py) has this position
+    is rated there as learned and preferred -- these teams build the first team of the coming seasons."""
+    tp = (targets or {}).get(p.uid)
+    if team != "first" and tp == slot_position(slot):
+        if p.prof(slot) >= MIN_PROFICIENCY:
+            base = squad_points(p, slot, team, cache)
+        else:                                  # not learned yet: today's rating there as if learned, blended as usual
+            pk = peak_points(p, slot, cache)
+            w = NOW_WEIGHT.get(team, 1.0)
+            cut = cache.setdefault(("cut", p.uid), after_cut(p))
+            base = w * learned_points(p, slot, cut_player=cut) + (1 - w) * pk if pk > NO / 2 else NO
+        return base + FUTURE_BONUS if base > NO / 2 else NO
+    return squad_points(p, slot, team, cache)
+
+
 def build(players: list[Player], formation: list[str], pins: Optional[dict] = None,
-          labels: Optional[dict] = None) -> dict:
-    """The proposed chart for your club's players (`players` = everyone contracted to you)."""
+          labels: Optional[dict] = None, targets: Optional[dict] = None) -> dict:
+    """The proposed chart for your club's players (`players` = everyone contracted to you). targets: uid -> the
+    position the projected first team wants him in (future.py), steering the B team and U18."""
     pins = pins or {}
     main = {int(k): v for k, v in pins.items() if "@" not in str(k)}
     extra_b = {int(str(k).split("@")[0]): v for k, v in pins.items() if str(k).endswith("@b")}
@@ -135,7 +155,7 @@ def build(players: list[Player], formation: list[str], pins: Optional[dict] = No
             open_slots = [i for i in range(len(formation)) if chart[(i, role)] is None]
             if role in ("start", "backup", "backup2"):
                 pool = [p for p in eligible if free(p) and not p.loan_club]
-                got = _assign(open_slots, pool, lambda p, i: squad_points(p, formation[i], key, cache))
+                got = _assign(open_slots, pool, lambda p, i: team_points(p, formation[i], key, cache, targets))
             else:
                 limit = TALENT_MAX_AGE[key]
                 pool = [p for p in eligible if free(p) and (p.age or 99) <= limit]

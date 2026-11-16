@@ -172,3 +172,18 @@ table.depth td { vertical-align: top }
 .pager { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0 }
 .pager .pages { display: inline-flex; align-items: center; gap: 4px }
 .pager select { margin-left: 6px }
+.xiwrap { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start }
+.xiwrap .pitch { flex: 1 1 320px }
+.xiwrap .benchlist { flex: 1 1 210px; min-width: 0 }
+.benchlist .brow { padding: 5px 0; border-bottom: 1px solid var(--line, #ffffff14); cursor: pointer }
+.matchbar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 14px }
+.matchbar .grow { flex: 1 1 280px; min-width: 0 }
+.matchbar .odds { display: flex; gap: 10px; align-items: center; margin-top: 6px }
+.obar { display: flex; width: 160px; height: 8px; border-radius: 4px; overflow: hidden; background: #ffffff14; flex: none }
+.obar .w { background: var(--good) } .obar .d { background: var(--warn) } .obar .l { background: var(--bad, #e5484d) }
+.benchlist h4 { margin: 0 0 4px }
+.benchlist .bl { display: flex; gap: 6px; align-items: baseline }
+.benchlist .bp { width: 34px; flex: none; color: var(--mute, #8a94a6); font-size: 12px }
+.benchlist .br { margin-left: auto; white-space: nowrap }
+.benchlist .bsub { margin-left: 40px }
+details.card > summary { cursor: pointer; list-style-position: inside }

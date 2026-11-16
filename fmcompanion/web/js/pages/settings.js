@@ -25,6 +25,58 @@ function Thresholds({ positions, all, aut, setAll, setAut, peaks, nation }) {
     </tbody></table></div>`;
 }
 
+// How the app decides (settings.DEFAULTS["rules"]): lineups, sell candidates, youth list, national team.
+function Rules({ rules }) {
+  const [r, setR] = useState(JSON.parse(JSON.stringify(rules || {})));
+  const set = (path, v) => { const n = JSON.parse(JSON.stringify(r)); const ks = path.split("."); let o = n;
+    ks.slice(0, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[ks[ks.length - 1]] = v; setR(n); };
+  const num = (v) => (v === "" ? null : +v);
+  const save = async () => {
+    const out = JSON.parse(JSON.stringify(r));
+    for (const k of ["selection_bench", "retrain_margin", "national_talent_max_age", "national_allround_margin", "rest_days", "sharpness_min", "top_talent_points", "loan_points",
+      "min_pro_age", "call_ups", "sub_win_chance", "future_talent_max_age", "low_r_ratio"]) if (k in out) out[k] = num(out[k]);
+    if (out.bench_size) for (const k of Object.keys(out.bench_size)) out.bench_size[k] = num(out.bench_size[k]);
+    for (const t of ["b", "u18"]) out.need_weight[t] = num(out.need_weight[t]);
+    await api("config", { rules: out }); await refreshStatus(); toast("Rules saved.");
+  };
+  const field = (label, path, v, title, w = 70) => html`<label class="f" title=${title}>${label}<input style=${`width:${w}px`} value=${v ?? ""} onInput=${(e) => set(path, e.target.value)}/></label>`;
+  return html`<div class="card" style="grid-column:1 / -1"><h3>Rules</h3>
+    <p class="small mute">How the app decides. The defaults follow the measurements; change them to the way you play.</p>
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      ${field("B team plays to win in", "win_competitions.b", r.win_competitions?.b, "* = every competitive match, empty = never, else parts of competition names, comma-separated", 160)}
+      ${field("U18 plays to win in", "win_competitions.u18", r.win_competitions?.u18, "* = every competitive match, empty = never, else parts of competition names, comma-separated", 160)}
+      ${field("Minutes weight B team", "need_weight.b", r.need_weight?.b, "league points a player short of match points is worth in the B team lineup (development matches)")}
+      ${field("Minutes weight U18", "need_weight.u18", r.need_weight?.u18, "the same for the U18 lineup")}
+      ${field("Substitutes in lineups", "selection_bench", r.selection_bench, "how many substitutes the app writes into a saved lineup")}
+      ${field("Match points: top talents", "top_talent_points", r.top_talent_points, "match points a month your top talents aim for (150 = band 6, up to ~0.2 CA a month more than 125); the others aim for 125")}
+      ${field("Loan below (points)", "loan_points", r.loan_points, "a player still growing who got fewer match points than this last month (top talents: fewer than 125) and starts nowhere goes on the loan list")}
+      ${["first", "b", "u18"].map((t) => html`<label class="switch" title="The app builds the whole training week (match readiness first) instead of only adjusting the week FM has set"><input type="checkbox" checked=${!!(r.own_schedule || {})[t]} onChange=${(e) => set("own_schedule." + t, e.target.checked)}/>Own week plan: ${t === "first" ? "first team" : t === "b" ? "B team" : "U18"}</label>`)}
+      ${field("Rest before a competitive match (days)", "rest_days", r.rest_days, "a development match this many days or fewer before a competitive one: the competitive XI sits it out")}
+      ${field("Min. sharpness (%)", "sharpness_min", r.sharpness_min, "a competitive starter below this sharpness starts the development match before it instead")}
+    </div>
+    <h4 style="margin:14px 0 6px">Match day and planning</h4>
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      ${field("Bench: league", "bench_size.default", r.bench_size?.default, "substitutes allowed in a match (Best XI bench); every competition not listed next")}
+      ${field("Bench: Champions League", "bench_size.Champions League", r.bench_size?.["Champions League"], "substitutes allowed in competitions whose name contains 'Champions League'")}
+      ${field("Talent call-ups", "call_ups", r.call_ups, "Best XI: how many top talents of the B team / U18 the bench may suggest")}
+      ${field("Bring talents on from win chance (%)", "sub_win_chance", r.sub_win_chance, "Best XI: below this win chance a talent comes on only once the match is decided")}
+      ${field("Projected seasons", "future_horizons", r.future_horizons, "seasons ahead the first XI is projected for, comma-separated (e.g. 1,3,5); the B team and U18 line talents up where those XIs need them", 90)}
+      ${field("Target slots up to age", "future_talent_max_age", r.future_talent_max_age, "talents up to this age get a target slot from the projected XI")}
+      ${field("Low r below share", "low_r_ratio", r.low_r_ratio, "a player whose best games give less than this share of his teammates' match points is flagged 'low r'")}
+      ${field("Pro contract from age", "min_pro_age", r.min_pro_age, "youngest age for a professional contract in your country (Austria, England: 17)")}
+    </div>
+    <h4 style="margin:14px 0 6px">Selling, youth list and national team</h4>
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      <label class="f" title="The weakest player the depth chart holds is counted at today's rating, the mean of today and his own peak, or his peak. Higher = more sell candidates.">Sell rule
+        <select onChange=${(e) => set("sell_rule", e.target.value)}>${["today", "mean", "peak"].map((v) => html`<option value=${v} selected=${r.sell_rule === v}>${v}</option>`)}</select></label>
+      <label class="switch" title="Players of your alert nation (Alerts → Nation) use the milder rule 'today'"><input type="checkbox" checked=${r.nation_mild_sell !== false} onChange=${(e) => set("nation_mild_sell", e.target.checked)}/>Milder sell rule for your nation</label>
+      ${field("Retrain margin", "retrain_margin", r.retrain_margin, "alerts and youth list: a position a youngster would still have to learn must clear its threshold by this many rating points")}
+      ${field("National talents up to age", "national_talent_max_age", r.national_talent_max_age, "National team page: talents up to this age")}
+      ${field("All-rounder margin", "national_allround_margin", r.national_allround_margin, "National team page: within this many rating points of the backup in two positions")}
+    </div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" onClick=${save}>Save rules</button></div></div>`;
+}
+
 const FEATURES = [
   ["focus", "Additional Focus", "sets each growing player's best individual focus after every read"],
   ["schedules", "Weekly schedules", "adjusts the team schedules of all three teams (Attacking sessions, Routines → Recovery)"],
@@ -146,6 +198,7 @@ export function Settings() {
   };
   return html`<div class="grid g2">
     <${Automation} cfg=${cfg}/>
+    <${Rules} rules=${s.rules}/>
     <${MetaWeights}/>
     <${WriteLog}/>
     <div class="card" style="grid-column:1 / -1"><h3>Potential alerts</h3>

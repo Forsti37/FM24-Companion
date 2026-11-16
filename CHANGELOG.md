@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.11.0
+
+**Best XI**
+- Next-match bar with a win / draw / loss estimate: your XI against the opponent's best XI, calibrated on this
+  season's results.
+- A full bench beside today's XI (9 subs, 12 in the Champions League; Settings): the best backup keeper, a backup for
+  every position, first-team players short of sharpness or match points, then talents who need minutes (with the
+  minute to bring them on).
+
+**Development and planning**
+- Match points per game are measured for every player from the daily reads; lineups, friendlies and "games still
+  needed" use them, and players whose games count less are marked "low r".
+- Top talents aim for 150 match points a month (others 125); growing players who play too little go on the loan list
+  (from 17).
+- Depth chart → "First XI in 1 / 3 / 5 seasons": your first eleven projected with growth and decline. The B team and
+  U18 line talents up where that XI needs them; retraining happens through matches and only where it makes the XI
+  stronger. Position training is switched off.
+- Own training weeks for all three teams (match readiness for the first team, development for B team and U18).
+- Lineups play to win in competitive matches and plan ahead for the next one.
+- Players away on international duty are unavailable.
+
+**Contracts, alerts and inbox**
+- Contract type (youth or full time) and provisionally agreed contracts are read from the game; contract advice only
+  for players over their threshold, starters, first backups or national-team candidates, professional contracts
+  from 17.
+- Alerts and the youth list count positions a talent could still learn (his peak after FM's retraining cut must clear
+  the threshold by the retrain margin; tagged "retrain"). Players of your alert nation also count against its own
+  thresholds.
+- Inbox: "To do in FM" for contracts and squad moves (disappear once done); changes only for your players,
+  shortlists and targets.
+- Ceiling: re-roll odds from FM's own score; elite players grow past the hidden cap.
+
+**Other**
+- Faster reads (background writes, binary snapshot, incremental index); about half the server memory.
+- New rules in Settings → Rules: bench sizes, talent call-ups, win chance for early substitutions, projected seasons,
+  target-slot age, low-r share, professional contract age.
+
 ## 0.10.2
 
 - The overview shows why there is no data: the failed read's error (only FM24 24.4.2 on Steam is supported), or a
