@@ -75,29 +75,48 @@ class State:
         self.live: dict = {"running": False, "ram_date": None, "dumping": False, "writing": False, "last_output": "",
                            "checked": None, "error": None}
         self.lock = threading.Lock()
+        self.calc_lock = threading.RLock()        # one computation of a cached result at a time (warm-up vs pages)
         self.quit = lambda: None                   # set by serve(): stops the HTTP server
         self.reload()
 
     def reload(self):
-        self.cfg = store.load_config()
-        snap = store.load_snapshot()
-        self.game_date = snap.get("game_date")
-        self.context = snap.get("context") or {}
-        self.clubs = {c["id"]: c for c in snap.get("clubs") or [] if c.get("id") is not None}
-        self.players = store.to_players(snap.get("players", []), self.cfg, self.context, self.game_date,
-                                       snap.get("clubs"))
-        self.home_facilities = store.home_facilities(self.context, snap.get("clubs"))
-        self.by_uid = {p.uid: p for p in self.players}
-        for p in self.players:                     # dumps without a club list: names from contracts
-            if p.club_id is not None and p.club_id not in self.clubs:
-                self.clubs[p.club_id] = {"id": p.club_id, "name": p.club}
-        self.index = analysis.load_index(self.game_date) if self.game_date else {}
-        self._depth = None
-        self.loaded_at = time.time()             # open pages reload when this changes (new dump)
-        self._club_stats = None
-        self._match_rates = None
-        self._todos = None
-        self._future, self._future_form = None, None
+        # under the calc lock: a cache step still running on the old read finishes first, then everything resets
+        with self.calc_lock:
+            self.cfg = store.load_config()
+            snap = store.load_snapshot()
+            self.game_date = snap.get("game_date")
+            self.context = snap.get("context") or {}
+            self.clubs = {c["id"]: c for c in snap.get("clubs") or [] if c.get("id") is not None}
+            self.players = store.to_players(snap.get("players", []), self.cfg, self.context, self.game_date,
+                                           snap.get("clubs"))
+            self.home_facilities = store.home_facilities(self.context, snap.get("clubs"))
+            self.by_uid = {p.uid: p for p in self.players}
+            for p in self.players:                     # dumps without a club list: names from contracts
+                if p.club_id is not None and p.club_id not in self.clubs:
+                    self.clubs[p.club_id] = {"id": p.club_id, "name": p.club}
+            self.index = analysis.load_index(self.game_date) if self.game_date else {}
+            self._depth = None
+            self.loaded_at = time.time()             # open pages reload when this changes (new dump)
+            self._club_stats = None
+            self._match_rates = None
+            self._todos = None
+            self._future, self._future_form = None, None
+            self._xi = {}
+        threading.Thread(target=self.warm, args=(self.loaded_at,), daemon=True).start()
+
+    def warm(self, loaded_at: float) -> None:
+        """After a start or a read: fill the caches in the background so the first page doesn't wait for them
+        (projection ~8 s, depth chart, match rates, to-dos, Best XI ~2 s). Stops when a newer read has replaced
+        this one."""
+        steps = [self.match_rates, self.future, self.depth, lambda: todos(self), lambda: xi_view(self, "auto")]
+        for step in steps:
+            with self.calc_lock:                   # a reload waits; a newer read stops the warm-up
+                if self.loaded_at != loaded_at:
+                    return
+                try:
+                    step()
+                except Exception as e:             # a page will show the error when it asks
+                    print(f"warm-up: {type(e).__name__}: {e}")
 
     # selections ------------------------------------------------------------------------
     @property
@@ -118,6 +137,10 @@ class State:
 
     def depth(self) -> dict:
         """The three-team depth chart (depth.py), cached until pins, config or the snapshot change."""
+        with self.calc_lock:
+            return self._depth_locked()
+
+    def _depth_locked(self) -> dict:
         if self._depth is None:
             targets = {u: t["pos"] for u, t in self.future()["targets"].items()}
             self._depth = depth.build(self.own, self.cfg.get("formation") or [],
@@ -129,6 +152,10 @@ class State:
     def future(self) -> dict:
         """Projected first team in the seasons of rules.future_horizons (1/3/5) and the talents' target slots
         (future.py), cached per read."""
+        with self.calc_lock:
+            return self._future_locked()
+
+    def _future_locked(self) -> dict:
         from . import future
         form = list(self.cfg.get("formation") or [])
         horizons = future.parse_horizons(settings.get(self.cfg, "rules.future_horizons", "1,3,5"))
@@ -141,13 +168,15 @@ class State:
 
     def invalidate_depth(self):
         self._depth = None
+        self._xi = {}
 
     def match_rates(self) -> dict:
         """Measured match points per full game of your players (matchpoints.py, history.json), cached per dump."""
-        if self._match_rates is None:
-            from . import matchpoints
-            self._match_rates = matchpoints.rates(store.load_history(), [p.uid for p in self.own], self.game_date)
-        return self._match_rates
+        with self.calc_lock:
+            if self._match_rates is None:
+                from . import matchpoints
+                self._match_rates = matchpoints.rates(store.load_history(), [p.uid for p in self.own], self.game_date)
+            return self._match_rates
 
     def interest(self, p: Player) -> list[str]:
         """Names of the clubs interested in him (FM's reverse list, docs/re/club-targets.md)."""
@@ -1171,6 +1200,28 @@ def win_chance(state: State, xi: list, fx_all: list, upcoming: Optional[dict]) -
     return chance
 
 
+def xi_view(state: State, big: Optional[str]) -> dict:
+    """Best XI page: today's and the fresh XI, the bench and the win chance. Cached per read and match type (the win
+    chance scans the database for every opponent of the season: ~2 s)."""
+    key = big if big not in (None, "auto") else "auto"
+    with state.calc_lock:
+        if key in state._xi:
+            return state._xi[key]
+        form = state.cfg.get("formation") or []
+        nf = next_fixture(state.context, state.game_date)
+        rep = (nf.get("big_match_rep") if nf else None) if key == "auto" else (float(key) if key else None)
+        res = rated_xi(rotation_report(state.first_team, form, rep))
+        res["next_fixture"] = nf
+        res["big_match_rep"] = rep
+        res["away_on_loan"] = [x.name for x in state.first_team if x.loan_club]
+        try:
+            res.update(xi_extras(state, res, nf, rep))
+        except Exception as e:          # the XI itself must still show
+            res["extras_error"] = str(e)
+        state._xi[key] = res
+        return res
+
+
 def bench_size(state: State, nf: Optional[dict]) -> int:
     """Substitutes allowed in the next match: rules.bench_size maps a competition name part to the number (the user,
     2026-11-16: league 9, Champions League 12); "default" for everything else."""
@@ -1664,20 +1715,7 @@ def make_handler(state: State):
                     return self._json(depth.candidates(state.own, form, int(q["index"]), q.get("role", "start"),
                                                        state.depth(), team=q.get("team", "first")))
                 if p == "xi":
-                    nf = next_fixture(state.context, state.game_date)
-                    if q.get("big") in (None, "auto"):
-                        rep = nf.get("big_match_rep") if nf else None
-                    else:
-                        rep = float(q["big"]) if q.get("big") else None
-                    res = rated_xi(rotation_report(state.first_team, form, rep))
-                    res["next_fixture"] = nf
-                    res["big_match_rep"] = rep
-                    res["away_on_loan"] = [x.name for x in state.first_team if x.loan_club]
-                    try:
-                        res.update(xi_extras(state, res, nf, rep))
-                    except Exception as e:          # the XI itself must still show
-                        res["extras_error"] = str(e)
-                    return self._json(res)
+                    return self._json(xi_view(state, q.get("big")))
                 if p == "talents":
                     return self._json(talents_view(state))
                 if p == "squadmoves":

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- Faster pages: after the start and every read the server prepares the depth chart, the projected first XI, the
+  to-dos and the Best XI in the background; the Best XI page is computed once per read instead of on every visit.
+
 ## 0.11.0
 
 **Best XI**
