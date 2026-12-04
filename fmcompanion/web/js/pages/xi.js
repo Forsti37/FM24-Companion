@@ -18,14 +18,15 @@ function layout(xi) {
   });
 }
 
-function Pitch({ xi }) {
+export function Pitch({ xi }) {
   return html`<div class="pitch">
     <div class="ln" style="left:4%;right:4%;top:3%;bottom:3%"></div>
     <div class="ln" style="left:4%;right:4%;top:50%;height:0"></div>
     <div class="ln" style="left:28%;right:28%;bottom:3%;height:15%"></div>
     <div class="ln" style="left:28%;right:28%;top:3%;height:15%"></div>
     ${layout(xi).map((e) => html`<div class="pslot ${e.slot === "GK" ? "gk" : ""}" style="left:${e.x}%;bottom:${e.y - 4}%"
-        onClick=${() => go("/player/" + e.uid)} title=${"Bench: " + e.bench_options.map((b) => b.name + " " + f1(b.score)).join(", ")}>
+        onClick=${() => go("/player/" + e.uid)} title=${"Bench: " + e.bench_options.map((b) => b.name + " " + f1(b.score)).join(", ")
+          + (e.cons_share != null ? `\nImportance ${e.importance} vs his stature ${e.stature ?? "?"}: nerves from ${Math.round(e.cons_share * 100)} % Consistency, ${100 - Math.round(e.cons_share * 100)} % Important Matches` : "")}>
       <span class="shirt">${e.slot.split(":")[0]}</span><span class="nm">${e.name}</span>
       <span class="sc">${f1(e.score)}${e.condition != null ? " · " + Math.round(e.condition) + "%" : ""}</span></div>`)}
   </div>`;
@@ -77,23 +78,31 @@ function Elsewhere() {
   </div>`;
 }
 
-function MatchBar({ data, big, setBig }) {
-  const nf = data.next_fixture, w = data.win_chance;
+const race = (f) => (f == null ? "?" : !(f & 1) ? "nothing at stake" : f & 0x20 ? "title race" : f & 0x10 ? "qualification race" : f & 0x40 ? "relegation" : "mid-table");
+
+export function MatchBar({ data, big, setBig }) {
+  const nf = data.next_fixture, w = data.win_chance, m = data.match;
   const pct = (v) => Math.round(v * 100);
   return html`<div class="card matchbar">
     <div class="grow">${nf ? html`<div><b>${nf.home ? "vs" : "at"} ${nf.opponent}</b> <span class="mute">· ${date(nf.date)} · ${nf.competition}</span></div>` : html`<span class="mute">No fixture read.</span>`}
       ${w ? html`<div class="odds" title=${`Your XI ${w.ours} vs their best XI ${w.theirs} (season points, harness model) = ${w.goal_diff} goals a match incl. home advantage and your edge of ${w.edge} goals over the ratings (from ${w.calibration_matches} finished matches this season). Estimate, medium-low confidence.`}>
           <div class="obar"><span class="w" style="width:${pct(w.win)}%"></span><span class="d" style="width:${pct(w.draw)}%"></span><span class="l" style="width:${pct(w.loss)}%"></span></div>
           <span class="small">Win <b class="pos">${pct(w.win)} %</b> · draw ${pct(w.draw)} % · loss ${pct(w.loss)} %</span></div>`
-        : data.extras_error ? html`<div class="small neg">Win chance failed: ${data.extras_error}</div>` : null}</div>
+        : data.extras_error ? html`<div class="small neg">Win chance failed: ${data.extras_error}</div>` : null}
+      ${w && w.crowd_detail && w.crowd_detail.home_fans != null ? html`<div class="small mute" title=${`FM's crowd term (engine weight 20, after the soft cap): your players' attributes move by about ${sgn(w.crowd_detail.shift_ours ?? 0)} points (physical half). ${w.crowd_detail.predicted ? "Crowd predicted from the home club's average attendance and season tickets (about 11 % error)." : "Crowd of the played match."} The odds use the difference to your usual ${nf && nf.home ? "home" : "away"} crowd effect (${w.crowd_detail.usual ?? "?"} season points, ${w.crowd_detail.matches} matches), since home advantage and your edge already contain it. Static engine port, not harness-checked.`}>
+            Crowd ~${Math.round((w.crowd_detail.home_fans + (w.crowd_detail.away_fans || 0)) / 100) / 10}k of ${Math.round(w.crowd_detail.capacity / 100) / 10}k
+            (${w.crowd_detail.away_fans || 0} away) · your attributes ${sgn(w.crowd_detail.shift_ours ?? 0)} · vs usual ${sgn(w.crowd ?? 0)} pts</div>` : null}</div>
     <label class="f">Match type<select value=${big} onChange=${(e) => setBig(e.target.value)}>
-      <option value="auto">Auto (next fixture)</option><option value="">League match</option>
-      <option value="100">Cup / mid-reputation knockout</option><option value="200">Final / Champions League KO</option></select>
-      <span class="small mute">Important Matches: ${data.big_match_rep ?? "none"}</span></label>
+      <option value="auto">Auto (next fixture)</option><option value="league">League match</option>
+      <option value="cup">Cup / continental match</option>
+      <option value="friendly">Friendly</option><option value="none">Ignore importance</option></select>
+      ${m ? html`<span class="small mute" title=${`FM's match importance I (1–20) from competition level ${m.level}, kind ${m.kind}, the table situation (${race(m.flags)} vs ${race(m.opp_flags)}) and the opponent's reputation ${m.opp_rep ?? "?"}. Each player compares I with his stature (team + own reputation): below it the match is ordinary for him and his nerves roll uses Consistency, above it Important Matches. Engine code read statically, not harness-checked.`}>
+          Importance ${m.importance}/20 · Consistency counts ${pct(m.cons_share ?? 0)} %, Important Matches ${100 - pct(m.cons_share ?? 0)} %</span>`
+        : html`<span class="small mute">Importance ignored</span>`}</label>
   </div>`;
 }
 
-function Bench({ data }) {
+export function Bench({ data, note }) {
   const b = data.bench || [];
   if (!b.length) return null;
   const pos = [...new Set(data.today.xi.map((e) => { const s = e.slot.split(":")[0]; return s === "DCL" || s === "DCR" ? "DC" : s; }))];
@@ -104,7 +113,7 @@ function Bench({ data }) {
       <div class="bl"><span class="bp">${x.for}</span><b class="ell">${x.name}</b><span class="mute small">${x.age}</span>
         <span class="small br">${f1(x.rating)}${x.condition != null ? html`<span class="mute"> · ${Math.round(x.condition)}%</span>` : ""}</span></div>
       <div class="small mute bsub">${x.covers.join(" ")}${x.need ? html` · <span class="pos">${x.need}</span>` : null}${x.call_up ? html` <span class="tag blue">call up</span>` : null}</div></div>`)}
-    <p class="note">${open.length ? html`<span class="neg">No backup for ${open.join(", ")}. </span>` : null}A backup for every position first (the best keeper; elsewhere players who need minutes before better ones without), then first-team players short of sharpness or match points, then talents, then the best of the rest.</p></div>`;
+    <p class="note">${open.length ? html`<span class="neg">No backup for ${open.join(", ")}. </span>` : null}${note || "A backup for every position first (the best keeper; elsewhere players who need minutes before better ones without), then first-team players short of sharpness or match points, then talents, then the best of the rest."}</p></div>`;
 }
 
 export function BestXI() {
@@ -116,7 +125,8 @@ export function BestXI() {
     <${MatchBar} data=${data} big=${big} setBig=${setBig}/>
     <div class="card"><h3>Today <span class="right small mute">average rating <b>${f1(data.today.total)}</b></span></h3>
       <div class="xiwrap"><${Pitch} xi=${data.today.xi}/><${Bench} data=${data}/></div>
-      <p class="note">${data.rested_today.length ? "Rotated out vs the fresh XI: " + data.rested_today.join(", ") + ". " : ""}${data.away_on_loan.length ? "On loan (excluded): " + data.away_on_loan.join(", ") + ". " : ""}Rating in the slot (0–100) after position/foot penalties and match-day state; hover a player for alternatives.</p></div>
+      ${data.captain && data.captain.warning ? html`<div class="callout" style="margin-top:8px">${data.captain.warning}</div>` : null}
+      <p class="note">${data.captain && data.captain.armband ? html`Armband: <b>${data.captain.armband}</b>${data.captain.armband !== data.captain.captain ? html` (captain ${data.captain.captain || "not set"} not in the XI)` : null}. ` : null}${data.rested_today.length ? "Rotated out vs the fresh XI: " + data.rested_today.join(", ") + ". " : ""}${data.away_on_loan.length ? "On loan (excluded): " + data.away_on_loan.join(", ") + ". " : ""}Rating in the slot (0–100) after position/foot penalties and match-day state; hover a player for alternatives.</p></div>
     <details class="card" style="margin-top:14px"><summary><b>If everyone were fresh</b> <span class="small mute">average rating ${f1(data.fresh.total)}</span></summary>
       <div style="max-width:560px;margin-top:10px"><${Pitch} xi=${data.fresh.xi}/></div></details>
     <div style="margin-top:14px"><${Engine}/></div>

@@ -1,7 +1,6 @@
 """Approximate AI asking price (docs/re/asking-price.md, fm.exe 0x21953E0) from values the companion reads.
 
-Base = FM's cached transfer value (Player+0x1D4), which FM fills lazily (own league, players you looked at); without
-it there is no estimate. Unknown inputs (squad-status rank, club selling attitude, bids, rivalries) are taken as
+Base = FM's stored market value (Player+0x1D0); without it there is no estimate. Unknown inputs (squad-status rank, club selling attitude, bids, rivalries) are taken as
 neutral, so this ranks bargains rather than predicting the exact fee. Release clauses cap the price.
 """
 from __future__ import annotations
@@ -15,7 +14,7 @@ CAP = 300_000_000
 def asking_price(value: Optional[float], contract_expires: Optional[str], today: Optional[str],
                  clause: Optional[int] = None, clause_foreign: Optional[int] = None,
                  buyer_foreign: bool = True) -> Optional[int]:
-    """GBP or None (no cached value and no clause)."""
+    """GBP or None (no stored value and no clause)."""
     clauses = [c for c in (clause, clause_foreign if buyer_foreign else None) if c and c > 0]
     if not value or value < 1:
         return min(clauses) if clauses else None

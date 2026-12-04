@@ -9,6 +9,7 @@ Targets (TESTS.md W1-W3):
   focus     u8 at [Player+0x170]+6              individual Additional Focus (fm24_context.FOCUS codes)
   week      u16 at week + 4 + 10*day + 2*slot   team schedule session codes (fm24_context.SESSIONS)
   shortlist entries vector at list+0xC0         remove = shrink the vector end; no allocation ever
+  coaches   11 x u8 at coach entry+8             a coach's training categories per team (docs/re/coaches.md)
 
     python -m fmcompanion.memory.writer probe            # read-only: what could be written
     python -m fmcompanion.memory.writer focus <uid> <code>
@@ -462,6 +463,36 @@ def set_listing(changes: list[dict]) -> list[dict]:
             out.append({**c, "ok": True, "flags": f"{old:#04x} -> {new:#04x}"})
         except WriteError as e:
             out.append({**c, "ok": False, "error": str(e)})
+    return out
+
+
+def set_coaches(changes: list[dict]) -> list[dict]:
+    """changes: [{team: TEAM row id, uid, old: [11 x 0/1], new: [11 x 0/1]}] -> the coach's training categories of
+    that team (11 flag bytes at +0x8 of his entry in the training node's coach list, docs/re/coaches.md). Only if
+    the flags are still the ones the change was planned from. Approved by the user 2026-12-03."""
+    from .staffprobe import ENTRY_FLAGS, NODE_COACHES
+    reader, src, t = _session()
+    w = FMWriter(src)
+    nodes = {str(src.u32(tm + 0x08)): node for tm, node in t.ctx.training_nodes(t.person)}
+    entries: dict = {}
+    out = []
+    for c in changes:
+        node = nodes.get(str(c["team"]))
+        if node and str(c["team"]) not in entries:
+            entries[str(c["team"])] = {src.u32(src.u64(e) + 0x0C): e for e in t.ctx._vec(node + NODE_COACHES, 256)
+                                       if src.u64(e) in t.ctx.persons}
+        entry = entries.get(str(c["team"]), {}).get(c["uid"])
+        cur = src.read(entry + ENTRY_FLAGS, 11) if entry else None
+        if not cur:
+            out.append({**c, "ok": False, "error": "coach not found in this team"})
+        elif [int(bool(x)) for x in cur] != list(c["old"]):
+            out.append({**c, "ok": False, "error": "assignment changed since the last read"})
+        else:
+            try:
+                w.write(entry + ENTRY_FLAGS, bytes(c["new"]), cur, f"coach {c['uid']} team {c['team']}")
+                out.append({**c, "ok": True})
+            except WriteError as e:
+                out.append({**c, "ok": False, "error": str(e)})
     return out
 
 

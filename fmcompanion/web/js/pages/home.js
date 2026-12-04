@@ -30,7 +30,7 @@ export function Home() {
   return html`${noClub}
   <div class="grid g4" style="margin-bottom:14px">
     <div class="card stat"><span>Next match</span>${nf ? html`<b style="font-size:17px">${nf.home ? "vs" : "at"} ${nf.opponent}</b>
-      <span>${date(nf.date)} · ${nf.competition} · ${nf.tier}</span>` : html`<b>–</b><span>no fixture read</span>`}</div>
+      <span>${date(nf.date)} · ${nf.competition}${nf.comp_rep ? " · reputation " + nf.comp_rep + "/200" : ""}</span>` : html`<b>–</b><span>no fixture read</span>`}</div>
     <div class="card stat"><span>Transfer budget</span><b>${money(F.transfer_budget_gbp)}</b><span>balance ${money(F.balance_gbp)}</span></div>
     <div class="card stat"><span>Wages</span><b>${money(F.wage_spend_gbp_week, true)}</b><span>of ${money(F.wage_budget_gbp_week, true)}</span></div>
     <div class="card stat"><span>Squad</span><b>${s.first_team}</b><span>first team · ${s.own} under contract</span></div>
@@ -44,9 +44,9 @@ export function Home() {
         : html`<div class="empty">No new alerts.</div>`}
     </div>
     <div class="card"><h2>Changes since earlier reads <a class="right" href="#/inbox?tab=changes">open inbox →</a></h2>
-      ${inbox.loading ? html`<${Loading}/>` : batches.length ? html`<table><tbody>${batches.slice(0, 6).map((b) => html`<tr>
-        <td>${date(b.from)} → ${date(b.to)}</td><td class="num">${b.new.length} new</td><td class="num">${b.transfers.length} transfers</td>
-        <td class="num">${b.ca_jumps.length} CA jumps</td><td class="num">${(b.interest || []).length} new interest</td><td class="num">${unseen(b) ? html`<span class="tag amber">${unseen(b)} unseen</span>` : html`<span class="tag green">seen</span>`}</td></tr>`)}</tbody></table>`
+      ${inbox.loading ? html`<${Loading}/>` : batches.length ? html`<div class="tbl-wrap"><table><tbody>${batches.slice(0, 6).map((b) => html`<tr>
+        <td>${date(b.from)} → ${date(b.to)}</td><td class="num">${(b.transfers || []).length} transfers</td>
+        <td class="num">${(b.ca_jumps || []).length} CA jumps</td><td class="num">${(b.interest || []).length} new interest</td><td class="num">${unseen(b) ? html`<span class="tag amber">${unseen(b)} unseen</span>` : html`<span class="tag green">seen</span>`}</td></tr>`)}</tbody></table></div>`
         : html`<div class="empty">Changes appear after the second read of your save.</div>`}
     </div>
     <div class="card"><h2>Training this week <a class="right" href="#/development">development →</a></h2>

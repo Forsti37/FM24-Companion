@@ -60,11 +60,12 @@ def hungarian_max(score: list[list[float]]) -> list[int]:
 
 
 def best_xi(players: list[Player], formation: list[str], matchday: bool = True,
-            big_match_rep: float | None = None) -> dict:
-    pool = [p for p in players if p.available]
+            match: dict | None = None, check_available: bool = True) -> dict:
+    """check_available=False: the caller filtered the pool itself (national team: club loans and call-ups don't count)."""
+    pool = [p for p in players if p.available or not check_available]
     if len(pool) < len(formation):
         raise ValueError(f"only {len(pool)} fit players for {len(formation)} slots")
-    matrix = [[slot_score(p, pos, matchday, big_match_rep) for p in pool] for pos in formation]
+    matrix = [[slot_score(p, pos, matchday, match) for p in pool] for pos in formation]
     pick = hungarian_max(matrix)
     xi = []
     chosen = set(pick)
@@ -82,10 +83,11 @@ def best_xi(players: list[Player], formation: list[str], matchday: bool = True,
     return {"formation": formation, "xi": xi, "total": round(total, 2)}
 
 
-def rotation_report(players: list[Player], formation: list[str], big_match_rep: float | None = None) -> dict:
+def rotation_report(players: list[Player], formation: list[str], match: dict | None = None,
+                    check_available: bool = True) -> dict:
     """Compare today's XI with the XI you'd pick if everyone were fresh."""
-    today = best_xi(players, formation, matchday=True, big_match_rep=big_match_rep)
-    fresh = best_xi(players, formation, matchday=False)
+    today = best_xi(players, formation, matchday=True, match=match, check_available=check_available)
+    fresh = best_xi(players, formation, matchday=False, check_available=check_available)
     rested = sorted({e["name"] for e in fresh["xi"]} - {e["name"] for e in today["xi"]})
     return {"today": today, "fresh": fresh, "rested_today": rested}
 
@@ -94,7 +96,7 @@ NEED_BONUS = 1000.0     # a need outranks any rating difference between two back
 
 
 def bench(players: list[Player], xi: list[dict], formation: list[str], size: int, need: dict = None,
-          big_match_rep: float | None = None) -> list[dict]:
+          match: dict | None = None, check_available: bool = True) -> list[dict]:
     """The match-day bench. `need`: uid -> (tier, reason) for players who need minutes: tier 2 a first-team player
     short of sharpness or of match points for his development, tier 1 a talent (the user, 2026-11-16: talents only
     where no first-team player needs the minutes).
@@ -108,10 +110,10 @@ def bench(players: list[Player], xi: list[dict], formation: list[str], size: int
     need = {u: v for u, v in (need or {}).items()
             if not any(p.uid == u and max(p.prof("GK"), 0) >= 15 for p in players)}
     taken = {e["uid"] for e in xi}
-    pool = [p for p in players if p.available and p.uid not in taken]
+    pool = [p for p in players if (p.available or not check_available) and p.uid not in taken]
     positions = list(dict.fromkeys(_pos(s) for s in formation))
     slot_of = {pos: next(s for s in formation if _pos(s) == pos) for pos in positions}
-    score = {p.uid: {pos: slot_score(p, slot_of[pos], True, big_match_rep) for pos in positions} for p in pool}
+    score = {p.uid: {pos: slot_score(p, slot_of[pos], True, match) for pos in positions} for p in pool}
     out, chosen = [], set()
 
     def add(p, why, pos=None):

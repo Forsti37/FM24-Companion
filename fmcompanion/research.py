@@ -118,12 +118,6 @@ def team_gd_to_player_points(gd_per_match: float) -> float:
 
 
 # ---------------------------------------------------------------------------------------------
-# Pressure is a personality byte, not in the harness ratings block, so BB couldn't test it.
-# HGP (FM24): win-rate change by range; GFOH harness confirms (pressure 1: 49 % vs 72 % wins, n=300).
-POINTS_PER_WINRATE_PCT = 10 / 4.7     # A consistency 8->20 = +10 pts vs HGP 6->18 = +4.7 %
-PIECEWISE_HIDDEN = {"pressure": [(1, 6, 18.2), (6, 18, 8.9)]}
-
-# ---------------------------------------------------------------------------------------------
 # Goalkeepers (one keeper). GFOH: relative weights where outfield pace = 100 for ALL outfielders,
 # "+1 reflexes ~ +0.2 pace for all outfield players". Agility from HG GK re-test ratio (8.0 / 12.8),
 # aerial reach small and non-monotone in GFOH's 10k grid.
@@ -134,47 +128,16 @@ GK_PTS_PER_POINT = {k: v / 100 * TEAM_PACE_GD_PER_POINT * SEASON_MATCHES * PTS_P
                     for k, v in GK_RELATIVE.items()}
 
 # ---------------------------------------------------------------------------------------------
-# Footedness (HGF, FM24, several meta tactics)
-# 4231: every player both feet 20 -> +44.2 GD/season; weak foot 8 -> +32.1. Non-linear:
-# "significant from 1 to 8, much smaller 14-20". Slopes 3s / s / 0.3s with 6s + 1.8s = 12.1.
-_S = 12.1 / 7.8
-WEAK_FOOT_SEGMENTS = [(1, 8, 3 * _S * 7), (8, 14, _S * 6), (14, 20, 0.3 * _S * 6)]  # team GD/season
-# Main foot on the wrong side: 3421 wing-backs reversed 39.1 -> 29.7 GD/season (two players).
-WRONG_SIDE_GD_PER_SEASON = 9.4 / 2
+# Footedness: which slots have a side (the weak-foot and wrong-side terms come from the harness fit, T2/T3).
 SIDE_SLOTS = {"DL": "left", "WBL": "left", "ML": "left", "DR": "right", "WBR": "right", "MR": "right"}
 # "DC in a back three: significant drop" (no figure) -> half the wing-back penalty, low confidence
 SIDE_SLOTS_BACK3 = {"DCL": "left", "DCR": "right"}
 
 # ---------------------------------------------------------------------------------------------
-# Match-day state and familiarity — EBFM "Matchday Mechanics" raw sheets (team A all 11 changed,
-# 500-3000 matches per arm). Values are (team win, draw) per match; converted to points below.
-def _pts(w, d):
-    return 3 * w + d
-
-
-EBFM_SHARPNESS = {100: _pts(.387, .249), 90: _pts(.274, .241), 80: _pts(.198, .198),
-                  70: _pts(.138, .161), 50: _pts(.033, .082)}
-EBFM_FATIGUE = {-500: _pts(.387, .249), -250: _pts(.390, .238), 0: _pts(.367, .261),
-                100: _pts(.405, .235), 200: _pts(.405, .248), 400: _pts(.382, .243),
-                500: _pts(.328, .239), 550: _pts(.269, .218), 600: _pts(.252, .226)}
-EBFM_MORALE = {20: _pts(.502, .237), 15: _pts(.491, .232), 10: _pts(.387, .249),
-               5: _pts(.372, .247), 1: _pts(.330, .228)}
-EBFM_PROFICIENCY = {1: _pts(.047, .102), 10: _pts(.176, .208), 15: _pts(.301, .227), 20: _pts(.387, .249)}
-# Important Matches 20 vs 1 by competition reputation (team points per match difference)
-EBFM_IMPORTANT_MATCHES = {200: _pts(.514, .212) - _pts(.306, .238), 100: _pts(.446, .264) - _pts(.314, .242),
-                          1: _pts(.402, .264) - _pts(.378, .282)}
-# Tactical familiarity 100 % vs 1 %: .387 vs .364 win; Arsenal test reversed sign -> treated as ~0
-TACTICAL_FAMILIARITY_EFFECT = 0.0
+# Match-day state and familiarity: the curves live in data/harness_model.json (T1, T5c); EBFM's sheets were superseded.
 FATIGUE_SAFE_MAX = 450
-# Condition: Zippo (A) Good -> Peak = +6 pts team; GFOH harness calibration point agrees in size.
-CONDITION_GOOD_TO_PEAK_PTS = 6.0
-CONDITION_GOOD_PCT, CONDITION_PEAK_PCT = 85.0, 100.0
-
 NATURAL_THRESHOLD = 18
 AI_SELECTION_CLIFF = 11     # LF: AI role ratings collapse at proficiency <= 11
-# Kept for reference: Zippo 15->20 +6 pts, HGP 20->4 win 50.9 -> 24.9 %; EBFM curve is used.
-PROFICIENCY_15_20_PTS = 6.0
-PROFICIENCY_4_20_PTS = (50.9 - 24.9) * POINTS_PER_WINRATE_PCT
 
 
 def interp(table: dict, x: float) -> float:
@@ -197,29 +160,14 @@ def team_ppm_to_player_season(delta_ppm: float) -> float:
 # ---------------------------------------------------------------------------------------------
 # Development (LF, reverse-engineered monthly function; CA change per month, mean of 50 seeds)
 POINT_BANDS = (0, 20, 40, 60, 80, 100, 125, 150)
-# Youth path (<=18, partly 19-20): growth without match points, by age (Kellyman, outfield)
-YOUTH_BASE = {15: 1.26, 16: 1.26, 17: 1.46, 18: 1.46, 19: 0.28, 20: 0.26}
-# Extra youth growth from match points above the free band (Kellyman 17: 1.26 / 1.56 / 2.72 / 2.76)
-YOUTH_POINTS_BONUS = {100: 0.30, 125: 1.46, 150: 1.50}
-# Adult path (21+): growth only from match points. Rows: age -> CA/month per band (0..150)
-ADULT_CURVE = {
-    21: (0.00, 0.00, 0.00, 0.28, 0.32, 0.42, 1.62, 1.80),   # Rogers
-    23: (0.08, 0.10, 0.12, 0.50, 0.92, 1.06, 1.40, 1.40),   # Gauci (GK)
-    24: (0.10, 0.00, 0.00, 0.00, 0.92, 0.98, 1.00, 1.04),   # Zaniolo
-    26: (0.00, 0.00, 0.00, 0.00, 0.68, 0.72, 0.78, 0.84),   # Tielemans
-    28: (0.00,) * 8,                                        # McGinn / Martinez / Digne ~0
-}
-# Mental multipliers (Kellyman, 0-80 band / 150 band, baseline 1.26 / 2.76)
-PROF_EFFECT = {1: (0.60 / 1.26, 1.86 / 2.76), 20: (2.10 / 1.26, 3.46 / 2.76)}
-DETERMINATION_LOW = (0.50 / 1.26, 1.86 / 2.76)   # determination 1; 20 = no gain
-AMBITION_LOW = (0.46 / 1.26, 1.78 / 2.76)        # ambition 1; 20 = no gain
-REFERENCE_MENTAL = 12   # assumption: Kellyman's own professionalism/determination/ambition ~12
 # Match points per minute (senior EPL ~0.3; young / below established level ~0.45-0.56)
 POINTS_PER_MINUTE = {"senior": 0.30, "young": 0.50, "u21_league": 0.23, "friendly": 0.15}
 LATE_BLOOMER_CURVE = {16: 0.56, 17: 0.76, 18: 1.02, 19: 1.52, 20: 1.52, 21: 1.52, 22: 1.36,
                       23: 0.22, 24: 0.20}
-# Free youth band by professionalism: match time only helps above it
-YOUTH_FREE_BAND = [(15, 100), (6, 80), (0, 80)]
+# Late-bloomer bit (development_flags 0x40) at 16-18, harness T25 (2026-12-04, 6 players 16-17, 24 months, 50 seeds,
+# PA = CA + 40, hidden ceiling off): CA growth until the PA limit x1.11 pooled (per player 1.00-1.31), never slower.
+# LF's curve above is still unmeasured in this game from 19 on.
+LATE_BLOOMER_YOUTH_FACTOR = 1.11
 
 # ---------------------------------------------------------------------------------------------
 # Training catalogue (harvestgreen22 '测试40', FM24): 382 outfield + 189 GK schedule/focus rows,
@@ -229,8 +177,6 @@ import json as _json
 from pathlib import Path as _Path
 _DATA = _Path(__file__).parent / "data"
 TRAINING_CATALOG = _json.loads((_DATA / "hg_training_catalog.json").read_text(encoding="utf-8"))
-# HG age rows, CA/season with 100 matches ([Physical][Quickness][Chance Conversion] / [Aerial Defence][Attacking])
-HG_AGE_CA = {18: (25.8, 31.2), 22: (19.1, 24.4), 25: (7.8, 11.6), 28: (1.9, 2.4), 32: (-1.5, -1.5)}
 
 # CA weights fitted from the user's own save (324k players, holdout MAE 1.94 CA)
 CA_FIT = _json.loads((_DATA / "ca_weights_fitted.json").read_text(encoding="utf-8"))
@@ -257,9 +203,6 @@ SCHEMES = {
 DEFAULT_SCHEME = "growth"
 PAJ_SPLIT = {"pace": 1 / 3, "acceleration": 1 / 3, "jumping_reach": 1 / 3}   # assumption -> T6
 POSITION_LEARN_MATCHES = {16: 40, 18: 35, 19: 40, 20: 50, 22: 55, 24: 55, 25: 100}  # HGP
-TRAINING_SCHEDULE = ("[Quickness] + [Match Practice] + [Attacking], 'no pitch/gym' intensity for the "
-                     "first 3 condition icons, 'double' for the last 2; individual Additional Focus: "
-                     "Quickness; leave the individual role unset (HGT via GFO).")
 WEAK_FOOT_TRAIN_BELOW = 8      # HGF: weak foot matters most from 1 to 8; 6-10 is the efficient zone
 
 CONFIDENCE_NOTE = {
@@ -281,11 +224,39 @@ CONFIDENCE_NOTE = {
 # 2037-04-30 and 2037-09-01 saves. Validation: of 37,553 players who grew in those four months,
 # 370 (1.0 %) grew past min(DEV_CEILING_FACTOR x PA, the personality cap) + 1.
 DEV_CEILING_FACTOR = {1: 0.70, 2: 0.75, 3: 0.85, 4: 0.95, 5: 1.00}   # Player +0x263 -> share of PA
-# Ambition or professionalism (raw 1..20) of exactly 1: 0.70 x PA, both 1: 0.60 x PA (code + harness:
-# Kaczmarczyk PA 155 -> 108 / 93, Breitzke PA 190 -> 133 / 114). Values 2..3 take another 0.8 x PA
-# branch in the code that the harness did not show as a hard cap; not modelled.
+# Personality cap (fm.exe 0x4F70400, decompile re-read 2026-12-03, constants read from fm.exe; LightningFlik thread 152
+# #108 says the same): while he has no injury and ambition or professionalism (raw 1..20) is below 4, the CA target
+# is capped at both 1: 0.60 (0x56EB578), either 1: 0.70 (0x5643730), either 2: 0.80 (0x56844A0), else (either 3):
+# 0.90 x PA (0x5643728), never below CA. Harness earlier: Kaczmarczyk PA 155 -> 108 / 93, Breitzke PA 190 -> 133 / 114
+# for 1 / both 1. T25 (2026-12-04, hidden ceiling off, 12 months): professionalism 3 / 2 caps bind at 0.9 / 0.8 x PA
+# for both players who reach them (mean CA ends <= cap + 0.7), 1 / both 1 freeze CA; ambition 2 / 3 bound for Coßmann
+# (17) but not for Elías (18, grew like the control). The cap code is symmetric with no age test; harness
+# `ambition_check` showed his ambition rising during the run (cap 0.7 -> 0.8 -> none, seed by seed): the cap is
+# right, his ambition drifts up (source outside 0x4F70400, mentoring suspected). Ambition = Person+0x79, professionalism
+# = Person+0x7C (the routine's vbase+0x59 / +0x5C).
 PERSONALITY_CAP_ONE = 0.70
 PERSONALITY_CAP_BOTH = 0.60
+PERSONALITY_CAP_TWO = 0.80
+PERSONALITY_CAP_THREE = 0.90
+# Facilities cap (same routine, around the `facilities + 0x6E` test): with a club whose nation profile byte +0x79D >= 3
+# and training facilities F < 15 (FUN_142215070(club, 1)) the CA target is capped at F + 110. LightningFlik: "facilities
+# < 15 and CA >= 110 -> facilities + 110, plus some property >= 3": the property is that nation byte. Austria reads 2
+# 2 (read live 2026-12-03 over 8.6k clubs: level 1 Italy, Spain, Germany, England, France ...; 2 Austria, Switzerland,
+# Türkiye, Japan ...; 3 Mexico, South Africa, Korea, Bulgaria, UAE, Thailand ...; 4 China, San Marino ...), so it only
+# matters for clubs in level-3+ nations. Dumped per club as `dev_nation_level`; ceiling.lifted_cap applies it at your club.
+# Not harness-testable in an Austrian save beyond "no cap" (T23 facilities_cap).
+FACILITY_CAP_BELOW = 15
+FACILITY_CAP_OFFSET = 110
+FACILITY_CAP_NATION_LEVEL = 3
+# Breakthrough past the hidden ceiling (same routine, docs/re/development-ceiling.md claim 2): when the capped target is
+# below PA, PA < 125: monthly chance (prof - 9)/120 at any club; PA >= 125: only at facilities >= 17, certain with
+# prof >= 15 and PA >= 180, else the same chance. In a breakthrough month the target becomes cap + U[0, PA - cap)
+# (PCG32 uniform, limit = PA, `iStack_220`); ceiling.lifted_cap plans with cap + q x (PA - cap) (monthly-share approximation).
+BREAKTHROUGH_FACILITIES, BREAKTHROUGH_PROF, BREAKTHROUGH_PA, BREAKTHROUGH_ANY_CLUB_PA = 17, 15, 180, 125
+# Late bloomers (same routine, static): Player +0x1BE & 0x40 -> shift s = (u32 at the Person vbase + 0x14) % 4 + 1
+# years; the routine's age gates 15 / 18 / 21 become 15+s / 18+s / 21+s. Below 15+s each attribute step only happens
+# with probability 0.75 - (d - 1)/6, d = min(4, 15 + s - age) (constants 0.25/-0.25/-0.5/0.75). Matches LightningFlik's
+# "shifted by id % 4 + 1 years"; his no-match growth shares (50 % at 16-18 ...) were not recovered (T23 late_bloomer).
 # Match points per development month for unbraked growth: 100-110 still braked, 125 = 150
 # (harness: Breitzke 113 vs 154, Kaczmarczyk 136 vs 141, Vugrinec 110 vs 136). ~4 full games.
 DEV_FULL_MATCH_POINTS = 125
@@ -313,6 +284,14 @@ HARNESS = _json.loads((_DATA / "harness_model.json").read_text(encoding="utf-8")
 POSITION_GROUP = {"DC": "CB", "DCL": "CB", "DCR": "CB", "DL": "FB", "DR": "FB", "WBL": "FB", "WBR": "FB",
                   "DM": "CM", "MC": "CM", "ML": "W", "MR": "W", "AML": "W", "AMR": "W", "AMC": "W", "ST": "ST"}
 ATTR_SCALE = HARNESS["attribute_scale"]
+# The engine rolls one "nerves" value from a blend of Consistency and Important Matches (docs/re/consistency-important-
+# matches.md, fm.exe 0x1B34BF0). The fitted scales (Consistency 0.749, Important Matches 0.449) are that blend at the
+# harness fixture's share: 0.749 / (0.749 + 0.449) = 0.625 on Consistency. Medium confidence (inferred, not measured).
+H_CONSISTENCY_SHARE = ATTR_SCALE["consistency"] / (ATTR_SCALE["consistency"] + ATTR_SCALE["important_matches"])
+# The harness fixture as importance.match_context: an Austrian-Bundesliga-level league match (level 15), something at
+# stake, no table race, no opponent pull -> I = 12. Baseline of the complacency term (model.complacency_adjustment).
+# Assumption (the fixture's table rows were not read), medium-low.
+H_MATCH_CONTEXT = {"level": 15, "engine_kind": 4, "flags": 0x01, "opp_flags": 0, "opp_rep": None}
 GROUP_WEIGHT = HARNESS["group_weight"]
 GROUP_DEFAULT = HARNESS["group_default"]
 
@@ -357,6 +336,22 @@ H_TEMPERAMENT = {k: v / HARNESS["matchday_players"] for k, v in _tab(HARNESS["te
 H_PROFESSIONALISM = {k: v / HARNESS["matchday_players"] for k, v in _tab(HARNESS["professionalism"]).items()}
 # outfield attributes BB found no curve for: season points per player per point vs 10 (small, shrunk to 0)
 H_LINEAR = HARNESS["linear"]
+# per position group where a group was measured on its own (T24: full-backs); overrides H_LINEAR for that group
+H_LINEAR_GROUP = HARNESS.get("linear_group", {})
+
+
+_LINEAR_BY_GROUP: dict[str, dict[str, float]] = {}
+
+
+def linear_weights(group: str) -> dict[str, float]:
+    """Linear attributes (season points per player per point vs 10) for a position group (cached, don't mutate)."""
+    w = _LINEAR_BY_GROUP.get(group)
+    if w is None:
+        w = _LINEAR_BY_GROUP[group] = {**H_LINEAR, **H_LINEAR_GROUP.get(group, {})}
+    return w
+
+
+LINEAR_ATTRS = list(dict.fromkeys(list(H_LINEAR) + [a for g in H_LINEAR_GROUP.values() for a in g]))
 # T9 synergy: pace+acceleration together with dribbling / jumping reach (whole XI 10 -> 20 both = +2.5 points);
 # only interactions at |z| >= 2 are used. Per player: points / 10 x (speed - 10) / 10 x (other - 10) / 10.
 H_INTERACTION = {k: v[0] / OUTFIELD_PLAYERS for k, v in HARNESS["interaction"].items() if abs(v[0]) >= 2 * v[1]}

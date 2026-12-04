@@ -5,6 +5,8 @@ Attacking sessions a week reach the cap (+6 CA a season over resting, Meta withi
 almost nothing; development comes from the Additional Focus and from match points (full rate at 125 a month).
 Your choice (2026-11-12): first team = match readiness plus a little development (1 Attacking a week, never next
 to a match), Liefering = half and half (up to 2), U18 = more CA (up to 3).
+Since harness T28 (2026-12-04, approved "Yes, switch U18"): the U18 week's first two development slots are Team
+Physical, the last stays Attacking (Mon / Tue Physical, Wed Attacking in a Saturday-match week).
 
 Rules for a week: match days and the day before and after a match are never touched; neither are Rest, Recovery,
 Travel or match preparation. Generic training slots (Overall, Outfield, Physical, Endurance, Quickness, Possession,
@@ -14,6 +16,8 @@ and T14 found the set-piece attributes insignificant too.
 """
 from __future__ import annotations
 
+import copy
+
 from .memory.fm24_context import SESSIONS
 
 CODE = {v: k for k, v in SESSIONS.items()}
@@ -22,6 +26,13 @@ MATCH_CODES = {CODE["Match"], 13}                 # 13: the second match code se
 PROTECTED = {CODE[n] for n in ("Rest", "Recovery", "Travel", "Match", "Match Tactics", "Match Practice",
                                "Match Focus")} | {13}
 TARGET_ATTACKING = {"first": 1, "b": 2, "u18": 3}
+PHYSICAL = CODE["Physical"]
+# Development slots (in day order) that get Team Physical instead of Team Attacking; at least one stays Attacking.
+# Harness T28 (2026-12-04, RESEARCH.md; approved by the user 2026-12-04 "Yes, switch U18"): the U18 week with Physical on
+# Mon / Tue and Attacking on Wed, plus the Quickness focus, beat the same week with three Attacking +0.45 +- 0.07 rating
+# (5 academy players, 12 months, 50 seeds; mostly the low-CA striker, none clearly worse). Liefering / first team untested.
+DEV_PHYSICAL = {"u18": 2}
+DEV_CODES = (ATTACKING, PHYSICAL)                 # what own_week puts into development slots
 
 
 ROUTINES, RECOVERY = CODE["Routines"], CODE["Recovery"]
@@ -66,7 +77,7 @@ FREE = [MATCH_PRACTICE, RECOVERY, RECOVERY]                   # first slot becom
 
 
 def own_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset(), target: int = None,
-             competitive: set = None) -> list[list[int]]:
+             competitive: set = None, physical: int = None) -> list[list[int]]:
     """A whole week from the app's rules instead of FM's template: match days stay as FM has them, travel days keep
     their Travel slot(s); the day after a match recovers.
 
@@ -77,7 +88,9 @@ def own_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset(),
     minutes, so players must be fresh enough to play them): match preparation only before a match the team should
     win (`competitive`: day indexes, rules.win_competitions); before friendlies and development games Recovery
     instead, since sharpness doesn't grow them. Attacking goes on free days first, then two days before a match, then
-    the day before a development game; never the day after a match or before a competitive one."""
+    the day before a development game; never the day after a match or before a competitive one.
+    U18: the first `physical` development slots by day (DEV_PHYSICAL, harness T28) are Team Physical instead, at least
+    one stays Attacking; physical=0 gives the old all-Attacking week (T22's frozen rule arm)."""
     target = TARGET_ATTACKING.get(kind, 0) if target is None else target
     dev = kind != "first"
     comp = set(fixture_days) if competitive is None else set(competitive)
@@ -101,7 +114,7 @@ def own_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset(),
             plan[i], slots[i] = list(FREE), 1
         if any(c == TRAVEL for c in out[i]):
             slots[i] = None                    # no development session on a travel day
-    have = 0
+    have, dev_days = 0, []
     for i in sorted((d for d, s in slots.items() if s is not None), key=lambda d: (slots[d], d)):
         if have >= target:
             break
@@ -109,6 +122,10 @@ def own_week(codes: list[list[int]], kind: str, fixture_days: set = frozenset(),
         if plan[i][1] == ATTACKING:
             plan[i][1] = RECOVERY
         have += 1
+        dev_days.append(i)
+    n_phys = DEV_PHYSICAL.get(kind, 0) if physical is None else physical
+    for i in sorted(dev_days)[:max(0, min(n_phys, len(dev_days) - 1))]:
+        plan[i][0] = PHYSICAL
     for i, new in plan.items():
         d = out[i]
         if any(c == TRAVEL for c in d):
@@ -235,3 +252,136 @@ def friendly_plan(weeks: list[dict], today: str, players_by_month: dict, end: st
         for d in sorted(x for x in booked if x.year == y and x.month == mo):
             out.append({"date": d.isoformat(), "weekday": d.strftime("%a"), "month_need": need, "month_fixtures": n_fix})
     return out
+
+
+# ---------------------------------------------------------------------------- training optimizer
+# The rule above puts Attacking in every development slot. The optimizer (training_model.py: FM's 11 categories,
+# fitted on harness T17) chooses which session goes into those same slots, for the team's growing players: Meta
+# gained per season, minus the CA it burns on attributes without Meta when a player's CA room is the limit.
+# Only sessions whose save codes are verified (fm24_context.SESSIONS) are candidates.
+CANDIDATES = ("Attacking", "Possession", "Defending", "Physical", "Endurance", "Quickness", "Overall", "Outfield",
+              "Attacking Direct", "Defending Engaged", "Defending Disengaged", "Defending Wide",
+              "Attacking Shadow Play", "Defensive Shadow Play", "Chance Creation", "Ball Retention",
+              "Ball Distribution", "Transition - Press", "Transition - Restrict", "Ground Defense", "Aerial Defense",
+              "Defending from the Front", "Play from the Back")
+MODES = ("rule", "optimizer")
+
+
+def file_names(names) -> list[str]:
+    """Save session names -> training_sessions.jsb names (Match, Travel and unknown names dropped)."""
+    from .gamefiles import SESSION_FILE_NAME
+    return [SESSION_FILE_NAME[n] for n in names if n in SESSION_FILE_NAME]
+
+
+def squad_members(players, positions: dict, today_meta=None) -> list[dict]:
+    """Optimizer inputs per player: unit, position, growth factor and how scarce his CA room is.
+
+    scarcity s: share of the growth he could still make (development.py, regular starter to 28) that his ca_limit
+    cuts off; CA spent on attributes without Meta then costs s x his Meta per CA of the growth he still has
+    (potential.py: peak Meta over reachable CA)."""
+    from . import training_model as tm
+    from .model import meta
+    from .potential import fast_peak, reachable_ca
+    out = []
+    for p in players:
+        pos = positions.get(p.uid)
+        g = tm.growth_factor(p)
+        if not pos or g <= 0.01:
+            continue
+        capped = reachable_ca(p)
+        q = copy.copy(p)
+        q.pa, q.growth_cap = None, None                    # what he could add without PA / FM's ceiling
+        free = reachable_ca(q)
+        s = max(0.0, min(1.0, (free - capped) / free)) if free > 0 else 1.0
+        peak = fast_peak(p)
+        rate = max(0.0, (peak - meta(p)) / capped) if capped > 0.5 else 0.0
+        out.append({"player": p, "position": pos, "unit": tm.unit_of(pos), "growth": g, "scarcity": s,
+                    "meta_per_ca": rate})
+    return out
+
+
+def score_week(sessions: list[str], members: list[dict], tables) -> dict:
+    """Squad value of a week (file session names): sum over players of Meta - scarcity x Meta-per-CA x wasted CA,
+    per season over all-Rest, plus the totals."""
+    from . import training_model as tm
+    from .scale import delta
+    prog = {u: tm.plan_progress(sessions, tables, u) for u in {m["unit"] for m in members}}
+    tot = {"value": 0.0, "meta": 0.0, "rating": 0.0, "ca": 0.0, "wasted_ca": 0.0, "players": len(members)}
+    for m in members:
+        e = tm.evaluate(m["player"], m["position"], prog[m["unit"]], m["growth"])
+        # CA beyond what the Meta gain is worth at his own Meta per CA is lost growth when his room is the limit
+        excess = max(0.0, e["ca"] - max(0.0, e["meta"]) / m["meta_per_ca"]) if m["meta_per_ca"] > 0 else 0.0
+        cost = m["scarcity"] * m["meta_per_ca"] * excess
+        tot["value"] += e["meta"] - cost
+        tot["meta"] += e["meta"]
+        tot["rating"] += delta(e["meta"], m["position"])
+        tot["ca"] += e["ca"]
+        tot["wasted_ca"] += e["wasted_ca"]
+    return tot
+
+
+def optimize_sessions(k: int, base: list[str], members: list[dict], tables,
+                      candidates=CANDIDATES) -> list[str]:
+    """Save session names for the week's k development slots: greedy, then single swaps until nothing improves."""
+    if k <= 0 or not members:
+        return []
+    cand = [c for c in candidates if file_names([c])]
+    val = lambda chosen: score_week(base + file_names(chosen), members, tables)["value"]
+    chosen: list[str] = []
+    for _ in range(k):
+        chosen.append(max(cand, key=lambda c: val(chosen + [c])))
+    improved = True
+    while improved:
+        improved = False
+        cur = val(chosen)
+        for i in range(k):
+            for c in cand:
+                if c == chosen[i]:
+                    continue
+                trial = chosen[:i] + [c] + chosen[i + 1:]
+                v = val(trial)
+                if v > cur + 1e-9:
+                    chosen, cur, improved = trial, v, True
+    # most valuable first: weeks with fewer free slots keep the best ones
+    return sorted(chosen, key=lambda c: -val([c]))
+
+
+def apply_choice(rule_codes: list[list[int]], original: list[list[int]], choice: list[str]) -> list[list[int]]:
+    """Replace the development sessions the rule put into a week (Attacking, U18 also Physical: DEV_CODES) by the
+    optimizer's sessions, in order."""
+    out = [list(d) for d in rule_codes]
+    it = iter(choice)
+    for i, d in enumerate(out):
+        for k, c in enumerate(d):
+            if c in DEV_CODES:
+                name = next(it, None)
+                if name is None:
+                    return out
+                out[i][k] = CODE[name]
+    return out
+
+
+def optimize_plan(rule_weeks: list[dict], original: list[dict], kind: str, members: list[dict], tables) -> dict:
+    """Optimizer plan for a team from the rule's planned weeks (`plan_weeks` output): the same development slots,
+    the sessions chosen for this squad. -> {sessions, weeks, rule, optimizer, gain}."""
+    if not rule_weeks:
+        return {"sessions": [], "weeks": [], "rule": None, "optimizer": None}
+    first = rule_weeks[0]["codes"]
+    k = max(sum(c in DEV_CODES for d in w["codes"] for c in d) for w in rule_weeks)
+    base_names = [SESSIONS.get(c) for d in first for c in d if c not in DEV_CODES]
+    base = file_names([n for n in base_names if n])
+    choice = optimize_sessions(k, base, members, tables)
+    rule_dev = [SESSIONS[c] for d in first for c in d if c in DEV_CODES]
+    rule_score = score_week(base + file_names(rule_dev), members, tables)
+    opt_score = score_week(base + file_names(choice), members, tables)
+    orig = {w["monday"]: w["codes"] for w in original}
+    weeks = []
+    for w in rule_weeks:
+        new = apply_choice(w["codes"], orig.get(w["monday"], w["codes"]), choice)
+        src = orig.get(w["monday"], w["codes"])
+        changes = [(d, s, SESSIONS.get(src[d][s], str(src[d][s])), SESSIONS.get(new[d][s], str(new[d][s])))
+                   for d in range(7) for s in range(3) if new[d][s] != src[d][s]]
+        weeks.append({**w, "codes": new, "changes": changes})
+    rnd = lambda d: {k2: round(v, 2) for k2, v in d.items()}
+    return {"sessions": choice, "slots": k, "weeks": weeks, "rule": rnd(rule_score), "optimizer": rnd(opt_score),
+            "gain": round(opt_score["rating"] - rule_score["rating"], 2)}

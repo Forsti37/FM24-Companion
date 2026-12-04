@@ -4,24 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import Optional
 
+from . import importance
 from .model import Player
-
-# EBFM measured Important Matches by competition reputation (1..200). The fixture carries the competition's own
-# reputation (COMP+0x180, docs/re/match-importance.md); older reads without it fall back to a tier by name.
-TIERS = [
-    (("champions league", "ligue des champions", "uefa cl"), 200, "Champions League"),
-    (("europa", "conference", "libertadores", "afc champions", "club world"), 150, "continental"),
-    (("final", "finale"), 200, "final"),
-    (("cup", "pokal", "copa", "coupe", "coppa", "taça", "beker", "fa ", "carabao"), 100, "domestic cup"),
-]
-
-
-def competition_tier(name: str) -> tuple[Optional[int], str]:
-    n = (name or "").casefold()
-    for keys, rep, label in TIERS:
-        if any(k in n for k in keys):
-            return rep, label
-    return None, "league"
 
 
 def next_fixture(ctx: dict, today: Optional[str]) -> Optional[dict]:
@@ -31,16 +15,11 @@ def next_fixture(ctx: dict, today: Optional[str]) -> Optional[dict]:
     if not fx:
         return None
     f = dict(min(fx, key=lambda f: f["date"]))
-    rep = f.get("comp_rep")
-    if rep:
-        f["big_match_rep"] = rep
-        f["tier"] = f"reputation {rep}/200"
-    else:
-        f["big_match_rep"], f["tier"] = competition_tier(f.get("competition", ""))
+    f["kind_label"] = importance.label(importance.kind_of(f))          # league / cup / friendly / tournament
     return f
 
 
-RECOMMENDED_FOCUS = "Quickness"
+RECOMMENDED_FOCUS = "Quickness"     # tie-break between equal focus gains
 # Additional Focus -> extra attribute points per season over no focus, per point of room below 20:
 # gain(attr) = k * (20 - level). Harness T18 (2026-11-12, FM's develop routine, 3 players 17-19, 12 months,
 # 50 seeds): Quickness pace +0.42 / acc +0.52 at 12, +0.12 / +0.17 at 18; Agility and Balance agility +0.95 (13),

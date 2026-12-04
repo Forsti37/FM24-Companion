@@ -41,7 +41,7 @@ def _value_fn(attr: str, goalkeeper: bool, pos: str = "MC"):
 def _meta_attributes(goalkeeper: bool) -> list[str]:
     if goalkeeper:
         return list(R.GK_PTS_PER_POINT)
-    return list(R.CURVES) + list(R.H_LINEAR) + ["pressure", "temperament", "professionalism", "weak_foot"]
+    return list(R.CURVES) + list(R.LINEAR_ATTRS) + ["pressure", "temperament", "professionalism", "weak_foot"]
 
 
 def _weight(weights: dict, attr: str) -> float:

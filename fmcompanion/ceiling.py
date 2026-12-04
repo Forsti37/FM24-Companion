@@ -1,8 +1,8 @@
 """FM's hidden development ceiling: where a player's CA growth really stops.
 
 FM24 stores a value 1..5 per player (Player +0x263). Every development month the routine caps the CA
-target at DEV_CEILING_FACTOR[value] x PA (0.70 .. 1.00), and at 0.70 / 0.60 x PA when ambition and/or
-professionalism is 1. The value is re-rolled on a transfer, a contract renewal and the first professional
+target at DEV_CEILING_FACTOR[value] x PA (0.70 .. 1.00), and at 0.90 / 0.80 / 0.70 / 0.60 x PA when ambition or
+professionalism is 3 / 2 / 1 / both 1. The value is re-rolled on a transfer, a contract renewal and the first professional
 contract; the odds depend on the training facilities (and coaching) of the club he is contracted to.
 Source and confidence: research.py "DEV" block, RESEARCH.md.
 
@@ -21,13 +21,26 @@ from .model import Player
 
 
 def personality_factor(p: Player) -> float:
+    """fm.exe 0x4F70400: ambition or professionalism below 4 caps the CA target (research.py PERSONALITY_CAP_*)."""
     amb, prof = p.attr("ambition"), p.attr("professionalism")
-    a1, p1 = amb is not None and amb <= 1, prof is not None and prof <= 1
-    if a1 and p1:
+    a, q = (20 if amb is None else amb), (20 if prof is None else prof)
+    if a <= 1 and q <= 1:
         return R.PERSONALITY_CAP_BOTH
-    if a1 or p1:
+    if min(a, q) <= 1:
         return R.PERSONALITY_CAP_ONE
+    if min(a, q) <= 2:
+        return R.PERSONALITY_CAP_TWO
+    if min(a, q) <= 3:
+        return R.PERSONALITY_CAP_THREE
     return 1.0
+
+
+def facility_cap(facilities: Optional[int], nation_level: Optional[int]) -> Optional[int]:
+    """CA cap from poor training facilities (facilities + 110 below 15), only in nations whose profile byte +0x79D
+    is >= 3; None when it doesn't apply or isn't known (research.py FACILITY_CAP_*)."""
+    if facilities is None or nation_level is None or nation_level < R.FACILITY_CAP_NATION_LEVEL:
+        return None
+    return facilities + R.FACILITY_CAP_OFFSET if facilities < R.FACILITY_CAP_BELOW else None
 
 
 def cap_for(p: Player, ceiling: Optional[int]) -> Optional[int]:
@@ -62,6 +75,7 @@ TIER_TABLE = {
 
 
 HOME_CLUB_VALUE: Optional[int] = None    # your club's profile +0x121 (store.to_players sets it)
+HOME_NATION_LEVEL: Optional[int] = None  # your club's nation profile +0x79D (store.to_players sets it)
 
 
 def reroll_score(p: Player, facilities: Optional[int], listed: Optional[bool] = None,
@@ -133,21 +147,55 @@ def stalled_at_half_pa(p: Player, history: Optional[list] = None, months: int = 
     return bool(old) and old[-1].get("ca") is not None and p.ca <= old[-1]["ca"]
 
 
-BREAKTHROUGH_FACILITIES, BREAKTHROUGH_PROF, BREAKTHROUGH_PA = 17, 15, 180
+BREAKTHROUGH_FACILITIES, BREAKTHROUGH_PROF, BREAKTHROUGH_PA = R.BREAKTHROUGH_FACILITIES, R.BREAKTHROUGH_PROF, \
+    R.BREAKTHROUGH_PA
 
 
 def breaks_through(p: Player, facilities: Optional[int]) -> bool:
     """FM lets him grow past the hidden ceiling every month (fm.exe 0x4F70400, docs/re/development-ceiling.md):
-    training facilities >= 17, professionalism >= 15 and PA >= 180. Others only get a small monthly chance
-    ((prof - 9)/120, PA < 125 anywhere, PA >= 125 only at facilities >= 17), not modelled."""
+    training facilities >= 17, professionalism >= 15 and PA >= 180."""
     prof = p.attr("professionalism")
     return (facilities is not None and facilities >= BREAKTHROUGH_FACILITIES and prof is not None
             and prof >= BREAKTHROUGH_PROF and (p.pa or 0) >= BREAKTHROUGH_PA)
 
 
-def plan_caps(players: list, home_facilities: Optional[int]) -> None:
+def breakthrough_chance(p: Player, facilities: Optional[int]) -> Optional[float]:
+    """Monthly chance that FM lifts his target past the cap (only in months the cap bites): 1.0 when he breaks
+    through, (prof - 9)/120 for PA < 125 at any club or PA >= 125 at facilities >= 17, else 0. The lift (target
+    cap + U[0, PA - cap) that month) is in lifted_cap."""
+    prof = p.attr("professionalism")
+    if prof is None or p.pa is None:
+        return None
+    if breaks_through(p, facilities):
+        return 1.0
+    if p.pa >= R.BREAKTHROUGH_ANY_CLUB_PA and (facilities is None or facilities < BREAKTHROUGH_FACILITIES):
+        return 0.0
+    return max(0.0, (prof - 9) / 120)
+
+
+def lifted_cap(p: Player, base: Optional[int], facilities: Optional[int], nation_level: Optional[int] = None) -> Optional[int]:
+    """Where growth stops at a club with these facilities, from a ceiling/personality cap `base`:
+    the facilities cap (facilities + 110 in nations with profile level >= 3) lowers it, never below CA; the breakthrough
+    lifts it. fm.exe 0x4F70400: in a breakthrough month the target becomes cap + U[0, PA - cap), so with monthly chance q
+    the expected cap is cap + q x (PA - cap) (certain breakthrough -> PA). Monthly-share approximation, see
+    docs/re/development-ceiling.md."""
+    pa = p.pa
+    if pa is None or base is None:
+        return base
+    fc = facility_cap(facilities, nation_level)
+    cap = min(base, fc) if fc is not None else base
+    if p.ca is not None:
+        cap = max(cap, min(p.ca, pa))
+    if cap >= pa:
+        return pa
+    q = breakthrough_chance(p, facilities) or 0.0
+    return int(round(cap + q * (pa - cap)))
+
+
+def plan_caps(players: list, home_facilities: Optional[int], nation_level: Optional[int] = None) -> None:
     """plan_cap for many players at once (the transfer re-roll odds are the same for everyone): sets growth_cap.
-    At your club (own players, and targets after a move) a player who breaks through the ceiling grows to his PA."""
+    Everyone is planned at your club (own players, and targets after a move): your facilities and nation decide the
+    facilities cap and the breakthrough (lifted_cap)."""
     odds = reroll_odds("transfer", home_facilities)
     factor = R.DEV_CEILING_FACTOR
     for p in players:
@@ -155,31 +203,31 @@ def plan_caps(players: list, home_facilities: Optional[int]) -> None:
         if pa is None:
             p.growth_cap = None
             continue
-        if breaks_through(p, home_facilities) and personality_factor(p) >= 1:
-            p.growth_cap = pa
-            continue
         pf = personality_factor(p)
-        now = int(min(factor.get(p.dev_ceiling, 1.0) if p.dev_ceiling else 1.0, pf) * pa + 1e-6)
+        lift = lambda c: lifted_cap(p, int(min(factor.get(c, 1.0) if c else 1.0, pf) * pa + 1e-6),
+                                    home_facilities, nation_level)
         if p.own:
-            p.growth_cap = now
+            p.growth_cap = lift(p.dev_ceiling)
             continue
         po = score_odds(p, home_facilities, listed=False) or odds
         if not po:
-            p.growth_cap = now
+            p.growth_cap = lift(p.dev_ceiling)
         else:
-            p.growth_cap = int(round(sum(prob * int(min(factor.get(c, 1.0), pf) * pa + 1e-6) for c, prob in po.items())))
+            p.growth_cap = int(round(sum(prob * lift(c) for c, prob in po.items())))
 
 
-def plan_cap(p: Player, home_facilities: Optional[int]) -> Optional[int]:
+def plan_cap(p: Player, home_facilities: Optional[int], nation_level: Optional[int] = None) -> Optional[int]:
     """The CA cap the projections use."""
-    now = cap_now(p)
     if p.own or p.pa is None:
-        return now
-    exp = expected_cap(p, reroll_odds("transfer", home_facilities, player=p))
-    return int(round(exp)) if exp is not None else now
+        return lifted_cap(p, cap_now(p), home_facilities, nation_level)
+    odds = reroll_odds("transfer", home_facilities, player=p)
+    if not odds:
+        return lifted_cap(p, cap_now(p), home_facilities, nation_level)
+    return int(round(sum(prob * lifted_cap(p, cap_for(p, c), home_facilities, nation_level) for c, prob in odds.items())))
 
 
-def summary(p: Player, home_facilities: Optional[int], history: Optional[list] = None) -> dict:
+def summary(p: Player, home_facilities: Optional[int], history: Optional[list] = None,
+            nation_level: Optional[int] = None) -> dict:
     """Everything the player page shows about his ceiling."""
     now = cap_now(p)
     pf = personality_factor(p)
@@ -191,6 +239,9 @@ def summary(p: Player, home_facilities: Optional[int], history: Optional[list] =
         "match_points_last": p.match_points_last, "full_points": R.DEV_FULL_MATCH_POINTS,
         "half_pa_cap": half_pa_cap(p), "stalled_half_pa": stalled_at_half_pa(p, history),
         "home_facilities": home_facilities,
+        "breakthrough_chance": breakthrough_chance(p, home_facilities),
+        "facility_cap": facility_cap(home_facilities, nation_level), "nation_level": nation_level,
+        "plan_cap": p.growth_cap,
     }
     if not p.own:
         odds = reroll_odds("transfer", home_facilities, player=p)
@@ -219,9 +270,11 @@ def flags(p: Player, history: Optional[list] = None) -> list[str]:
                    f"({R.DEV_CEILING_FACTOR[p.dev_ceiling]:.0%} of PA) where he is now; a move re-rolls it (DEV)")
     pf = personality_factor(p)
     if pf < 1 and p.pa is not None:
+        amb, prof = p.attr("ambition") or 20, p.attr("professionalism") or 20
+        low = min(amb, prof)
         which = "Ambition and professionalism" if pf == R.PERSONALITY_CAP_BOTH else (
-            "Ambition" if (p.attr("ambition") or 99) <= 1 else "Professionalism")
-        out.append(f"{which} 1: growth stops at {pf:.0%} of PA (CA {int(pf * p.pa)}), no move helps (DEV)")
+            "Ambition" if amb <= prof else "Professionalism")
+        out.append(f"{which} {int(low)}: growth stops at {pf:.0%} of PA (CA {int(pf * p.pa)}), no move helps (DEV)")
     if stalled_at_half_pa(p, history):
         out.append(f"Stalled at CA {p.ca} = PA/2 + 31 for 3+ months: a further hidden cap, cause unknown (DEV)")
     if (p.own and (p.age or 99) <= 21 and p.match_points_last is not None and now is not None

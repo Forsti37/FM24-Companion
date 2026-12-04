@@ -187,3 +187,5 @@ table.depth td { vertical-align: top }
 .benchlist .br { margin-left: auto; white-space: nowrap }
 .benchlist .bsub { margin-left: 40px }
 details.card > summary { cursor: pointer; list-style-position: inside }
+
+.nav .navh { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); padding: 6px 12px 2px; }

@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.12.0
+
+- Youth intake page: a forecast of your next intake (players, CA / PA, best PA, chance of a PA 130 / 150 / 170 talent,
+  expected Meta per candidate, newgen personality) and what would improve it. FM's own intake code runs in an emulator
+  on a copy of the game's memory (optional package `unicorn`: `pip install -e .[emu]`); computed in the background and
+  cached. Not yet checked against a real intake.
+- Coaches page: FM's coaching rating and workload per training category, the coach assignment read from the game and
+  an optimised one to write back, and a shopping list of coaches who would actually join (FM's own "interested" check).
+- Market value is FM's own stored value everywhere (it includes squad role, playing time, the under-24 potential floor,
+  the club factor and recent bids); the displayed figure is rounded like FM's UI. Renewals use it with the 5 M bar.
+- Wing-back ratings refitted from 540,000 engine matches: pace and acceleration carry almost all of a wing-back's value,
+  dribbling a little; ratings drop by about 3.7 points on average.
+- Growth limits from FM's development routine: low professionalism or ambition caps the CA target (0.9 / 0.8 / 0.7 /
+  0.6 × PA), the training-facilities cap and the monthly breakthrough chance; late bloomers grow ~11 % faster at 16–18.
+- U18 weekly schedule: Team Physical on the first two development days, Attacking on the third (measured better than
+  three Attacking days with the Quickness focus).
+- Training model: FM's training categories, measured session loads and the focus effect; shown on the Development page
+  only, it doesn't choose schedules.
+- Fix: "his peak would earn a place" (sell candidates, contracts) compared a player's best peak anywhere with every
+  position he plays; now each position uses his own rating there (peak per formation slot, the peak in a position he
+  could still learn by retraining, else today's rating). About 40 more players become sell candidates.
+- Contracts to renew, new rule: starters and first backups of the first team; anyone whose peak would take such a
+  place (loanees included); anyone worth at least 5 M (Settings -> Renew anyone worth at least). B team, U18 and second
+  backups no longer count on their own. Sell candidates whose contract ends within the renewal window get a
+  "free in … months" tag and a warning, so nobody leaves on a free unnoticed.
+- Match importance as FM24's engine computes it: competition level and kind, the opponent's reputation and each
+  player's stature (team + own reputation). In an ordinary match a player's nerves depend on Consistency, in a match
+  bigger than his stature on Important Matches; the Best XI weighs the two accordingly instead of adding a flat
+  Important-Matches bonus. Match type select: league, cup, final, friendly, or ignore.
+- National team gets its own section in the sidebar: Squad, Depth chart (starter, backup, third keeper and the two biggest
+  talents per position) and Best XI for the nation's next senior match (read from FM: opponent, competition, FM's call-up,
+  match importance), with its own formation (Settings → Formation).
+- A player away with his national team only counts as unavailable if the trip lasts until your next match.
+- Table situation as FM's match builder reads it: every league position gets FM's own zone (title, promotion,
+  relegation; European places raise nothing), from the tie-break positions FM uses before a match. Leagues without
+  relegation places (like the Austrian Bundesliga) never raise a relegation flag.
+- Win chance includes the crowd: stadium capacity and the expected home and away fans (from the home club's average
+  attendance and season tickets) move each side's attributes the way FM's engine does; the odds change when a crowd is
+  bigger or smaller than your usual one at home / away.
+- Complacency: in a match FM rates more important than a player's Pressure, his technical and mental attributes drop a
+  little (more with low morale); the Best XI accounts for it.
+- Captains: every read takes the captain list of your teams from FM (Tactics -> Captains). The Best XI shows who wears
+  the armband and warns when no captain is set, or when nobody from the list plays: FM's match engine then costs
+  every player about 1.4 attribute points instead of 0.5.
+- Removed the static "Recommended team schedule" tip on the Development page; it contradicted the measured weekly
+  schedule rules the app applies (Team schedules and friendlies card).
+
 ## 0.11.1
 
 - Faster pages: after the start and every read the server prepares the depth chart, the projected first XI, the

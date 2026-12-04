@@ -92,8 +92,10 @@ class Player:
     release_clause_foreign: Optional[int] = None  # GBP, release clause for foreign clubs (type 1)
     team: Optional[str] = None             # own club only: "First team", academy/reserve name, "On loan"
     interest: list = field(default_factory=list)   # club ids interested in him (Player+0x350, docs/re/club-targets.md)
+    value_est: Optional[float] = None              # FM's market value in GBP (value.market_value)
     intl_duty: Optional[str] = None                # away with this national team (FM's "Int"), until FM releases him
     fm_teams: list = field(default_factory=list)   # FM squads he is in: "first", academy name, "b" (B team)
+    reputation: Optional[dict] = None              # {home, current, world} 0..10000 (Player +0x1FA/+0x1FC/+0x1FE)
 
     @property
     def ca_limit(self) -> Optional[int]:
@@ -221,7 +223,7 @@ def _points(p: Player, slot: Optional[str]):
         if v is not None:
             yield name, _look(tab, float(v))
     grp = R.POSITION_GROUP.get(pos, "CM")
-    for name, w in R.H_LINEAR.items():
+    for name, w in R.linear_weights(grp).items():
         v = attrs.get(name)
         if v is not None:
             yield name, w * R.user_factor(name, grp) * (float(v) - BASELINE)
@@ -277,11 +279,11 @@ def foot_penalty(p: Player, slot: str) -> float:
     return 0.0 if slot.split(":")[0] in R.SIDE_SLOTS_BACK3 else R.H_WRONG_SIDE
 
 
-def matchday_adjustment(p: Player, big_match_rep: Optional[float] = None) -> float:
+def matchday_adjustment(p: Player, match: Optional[dict] = None, slot: Optional[str] = None) -> float:
     """Today's state vs perfect, per player, in season points (harness H: all 11 changed, team effect / 11).
 
-    big_match_rep: competition reputation (1-200) for an important match; adds the EBFM
-    Important-Matches effect relative to the league baseline already inside Meta.
+    match: importance.match_context of the match; moves weight between Consistency and Important Matches the way the
+    engine's nerves roll does (importance_adjustment).
     """
     adj = 0.0
     if p.condition is not None:
@@ -292,12 +294,62 @@ def matchday_adjustment(p: Player, big_match_rep: Optional[float] = None) -> flo
         adj += R.interp(R.H_FATIGUE, p.fatigue)
     if p.morale is not None:
         adj += R.interp(R.H_MORALE, p.morale)
-    if big_match_rep:
-        im = p.attr("important_matches")
-        if im is not None:
-            extra = R.interp(R.EBFM_IMPORTANT_MATCHES, big_match_rep) - R.EBFM_IMPORTANT_MATCHES[1]
-            adj += R.team_ppm_to_player_season(extra * (im - 10) / 19)
+    if match:
+        adj += importance_adjustment(p, match, slot)
+        adj += complacency_adjustment(p, match, slot)
     return adj
+
+
+def _nerves_points(x: float, pos: str) -> float:
+    """Consistency + Important Matches curves at one blended level x (the roll reads one rating, R)."""
+    w = _slot_weights(pos)
+    return sum(w[n] * (R.curve_value(n, x) - _CURVE_BASE[n]) for n in ("consistency", "important_matches") if n in w)
+
+
+def importance_adjustment(p: Player, match: dict, slot: Optional[str] = None) -> float:
+    """Season points this match vs the harness baseline: the engine rolls a player's nerves from
+    R = Consistency * s + Important Matches * (1 - s), s = his Consistency share in this match (importance.py); Meta
+    carries the harness fixture's share R.H_CONSISTENCY_SHARE. Zero when both attributes are equal."""
+    from .importance import player_share
+    cons, im = p.attr("consistency"), p.attr("important_matches")
+    if cons is None or im is None or cons == im or p.is_gk and slot is None:
+        return 0.0
+    got = player_share(match, p.reputation)
+    if got is None:
+        return 0.0
+    pos = slot_position(slot) if slot else home_slot(p)
+    if pos == "GK":
+        return 0.0
+    s, s0 = got[2], R.H_CONSISTENCY_SHARE
+    return _nerves_points(cons * s + im * (1 - s), pos) - _nerves_points(cons * s0 + im * (1 - s0), pos)
+
+
+def complacency(i: int, pressure: Optional[float], morale: Optional[float]) -> int:
+    """The engine's complacency C (MATCH_PLAYER+0x14E8, fm.exe 0x1B3B060) at match prepare, end rule only
+    (docs/re/match-states.md F3): importance I above his Pressure -> 10 - morale // 4, else 0. The favourite / table
+    branches before it are not tabulated and left out."""
+    if pressure is None or i <= pressure:
+        return 0
+    return max(0, 10 - int(morale if morale is not None else 10) // 4)
+
+
+def complacency_adjustment(p: Player, match: dict, slot: Optional[str] = None) -> float:
+    """Season points of the complacency term in this match vs the harness fixture (an ordinary league match,
+    R.H_MATCH_IMPORTANCE): -0.04 * C attribute points on technical, goalkeeping and mental attributes (class A physical
+    and the special class excluded). Pressure's harness weight already holds the baseline match."""
+    from .importance import match_importance
+    from .crowd import shifted
+    pr = p.attr("pressure")
+    if pr is None:
+        return 0.0
+    world = (p.reputation or {}).get("world")
+    c = complacency(match_importance(match, world), pr, p.morale)
+    c0 = complacency(match_importance(R.H_MATCH_CONTEXT, world), pr, p.morale)
+    if c == c0:
+        return 0.0
+    pos = slot or home_slot(p)
+    base = meta(p, pos)
+    return (meta(shifted(p, -0.04 * c, 0.0), pos) - base) - (meta(shifted(p, -0.04 * c0, 0.0), pos) - base)
 
 
 def meta(p: Player, slot: Optional[str] = None) -> float:
@@ -307,10 +359,10 @@ def meta(p: Player, slot: Optional[str] = None) -> float:
     return outfield_meta(p, slot)
 
 
-def slot_score(p: Player, slot: str, matchday: bool = True, big_match_rep: Optional[float] = None) -> float:
+def slot_score(p: Player, slot: str, matchday: bool = True, match: Optional[dict] = None) -> float:
     s = meta(p, slot) - proficiency_penalty(p.prof(slot)) - foot_penalty(p, slot)
     if matchday:
-        s += matchday_adjustment(p, big_match_rep)
+        s += matchday_adjustment(p, match, slot)
     return s
 
 
@@ -366,6 +418,6 @@ def weight_table() -> dict:
     for g in groups:
         out[g] = {n: round(R.ATTR_SCALE.get(n, 1.0) * R.GROUP_WEIGHT.get(n, {}).get(g, R.GROUP_DEFAULT.get(g, 1.0)), 3)
                   for n in R.CURVES}
-        out[g].update({n: round(w, 3) for n, w in R.H_LINEAR.items()})
+        out[g].update({n: round(w, 3) for n, w in R.linear_weights(g).items()})
     out["GK"] = {k: round(w, 3) for k, w in R.GK_PTS_PER_POINT.items()}
     return out

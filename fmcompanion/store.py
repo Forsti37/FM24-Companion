@@ -286,6 +286,9 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
                 team_of[u] = t["name"]
     unavailable = set(cfg.get("unavailable") or [])
     club_by_row = {c["row"]: c["id"] for c in clubs or [] if c.get("row") is not None and c.get("id") is not None}
+    from .season import next_fixture
+    nf = next_fixture(ctx, game_date) if ctx else None
+    next_match = nf.get("date") if nf else None
     out = []
     for r in records:
         p = Player.from_dict(r)
@@ -306,8 +309,13 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
         # older dumps stored injured from a wrong offset: only injury_until and your marks count
         p.injured = p.uid in unavailable or p.injury_until is not None
         p.fm_teams = fm_teams.get(p.uid, [])
+        est = ((ctx or {}).get("value_est") or {}).get(str(p.uid))
+        if est:
+            p.value_est = float(est)
         duty = ((ctx or {}).get("intl_duty") or {}).get(str(p.uid))
-        if duty and (not game_date or (duty.get("end") or "9999") > game_date):
+        # away only if FM still has him on the next match day: an international break that ends before the next
+        # fixture doesn't take him out of the lineup (the user, 2026-11-16)
+        if duty and (duty.get("end") or "9999") >= (next_match or "0000") and (not game_date or (duty.get("end") or "9999") > game_date):
             p.intl_duty = duty.get("nation") or "national team"
         p.interest = [club_by_row[x] for x in r.get("interest_rows") or [] if x in club_by_row]
         if p.own:
@@ -316,8 +324,18 @@ def to_players(records: list[dict], cfg: dict, context: Optional[dict] = None,
                       else team_of.get(p.uid) or "Other")
         out.append(p)
     ceiling.HOME_CLUB_VALUE = home_club_value(ctx, clubs)
-    ceiling.plan_caps(out, home_facilities(ctx, clubs))
+    ceiling.HOME_NATION_LEVEL = home_nation_level(ctx, clubs)
+    ceiling.plan_caps(out, home_facilities(ctx, clubs), ceiling.HOME_NATION_LEVEL)
     return out
+
+
+def home_nation_level(ctx: Optional[dict], clubs: Optional[list]) -> Optional[int]:
+    """Your club's nation profile byte +0x79D (>= 3: FM's facilities growth cap applies; ceiling.facility_cap)."""
+    cid = (ctx or {}).get("club_id")
+    for c in clubs or []:
+        if cid is not None and c.get("id") == cid:
+            return c.get("dev_nation_level")
+    return None
 
 
 def home_club_value(ctx: Optional[dict], clubs: Optional[list]) -> Optional[int]:

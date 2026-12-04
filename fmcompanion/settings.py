@@ -6,7 +6,8 @@ from typing import Any
 
 DEFAULTS: dict = {
     # Features that write into the running game. Off until the user switches them on (Settings page).
-    "automation": {"focus": False, "shortlists": False, "schedules": False, "selections": False, "listing": False},
+    "automation": {"focus": False, "shortlists": False, "schedules": False, "selections": False, "listing": False,
+                   "coaches": False},
     # Names of the shortlists / saved team selections the app fills. Create them once in FM under these names.
     "names": {"shortlist_youth": "FMC Youth", "shortlist_upgrades": "FMC Upgrades", "shortlist_bargains": "FMC Bargains",
               "selection_first": "FMC First XI", "selection_b": "FMC Reserves", "selection_u18": "FMC Youth XI"},
@@ -16,6 +17,7 @@ DEFAULTS: dict = {
         "expiring_months": 12,                        # bargains: contracts ending within this many months
         "bargain_budget_pct": 25,                     # bargains: price at most this % of your transfer budget
         "renew_months": 18,                           # contracts page: renewals due within this many months
+        "renew_value": 5_000_000,                     # contracts page: renew anyone worth at least this (display currency)
         "big_talent_gain": 8.0,                       # a first-team player this far below his peak may play for the B team
         "friendlies_per_week": 2,                     # friendly planner: at most this many a week
         "attacking_sessions": {"first": 1, "b": 2, "u18": 3},   # weekly schedule target per team
@@ -28,6 +30,9 @@ DEFAULTS: dict = {
         "win_competitions": {"b": "*", "u18": "youth league"},
         "need_weight": {"b": 3.0, "u18": 6.0},   # league points a player short of match points is worth in a lineup
         "own_schedule": {"first": True, "b": False, "u18": False},   # the app's whole week instead of FM's template
+        # development slots of the weekly schedules: "rule" = Attacking (fixed rule), "optimizer" = the sessions the
+        # training model picks for the squad (schedules.optimize_plan; shown either way, written only in this mode)
+        "schedule_mode": {"first": "rule", "b": "rule", "u18": "rule"},
         "rest_days": 2,                          # development match this close before a competitive one: its XI rests
         "sharpness_min": 85,                     # ... unless short of sharpness (%): then he starts the development match
         "selection_bench": 7,

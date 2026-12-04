@@ -83,11 +83,12 @@ const FEATURES = [
   ["selections", "Lineups", "fills the saved team selections below for the first team, B team and U18"],
   ["shortlists", "Shortlists", "refills the three shortlists below (youth, upgrades, bargains)"],
   ["listing", "Transfer / loan list", "puts sell candidates on the transfer list and loan candidates on the loan list"],
+  ["coaches", "Coach assignment", "gives your coaches the training categories proposed on the Coaches page"],
 ];
 const NAMES = [["shortlist_youth", "Shortlist: youth"], ["shortlist_upgrades", "Shortlist: upgrades"], ["shortlist_bargains", "Shortlist: bargains"],
   ["selection_first", "Selection: first team"], ["selection_b", "Selection: B team"], ["selection_u18", "Selection: U18"]];
 const THRESH = [["loan_min_age", "Loan candidates from age"], ["loan_max_age", "Loan candidates up to age"], ["expiring_months", "Bargains: contract ends within (months)"], ["bargain_budget_pct", "Bargains: price at most % of transfer budget"],
-  ["renew_months", "Renewals due within (months)"], ["big_talent_gain", "First-team player may play for the B team below his peak by (rating points)"],
+  ["renew_months", "Renewals due within (months)"], ["renew_value", "Renew anyone worth at least (market value)"], ["big_talent_gain", "First-team player may play for the B team below his peak by (rating points)"],
   ["friendlies_per_week", "Friendlies per week at most"]];
 const WARNING = "This feature writes into the running Football Manager 24 (single-player only). Writing into a game's memory is not " +
   "covered by SEGA's EULA and can corrupt a career in rare cases: keep a backup save. Every write is logged (Settings → write log). Switch it on?";
@@ -175,6 +176,7 @@ export function Settings() {
   const peaks = useApi("peaks");
   const [club, setClub] = useState(cfg.club || "");
   const [form, setForm] = useState(cfg.formation.join(" "));
+  const [natForm, setNatForm] = useState((cfg.national_formation || []).join(" "));
   const [lay, setLay] = useState((cfg.selection_layout || []).join(" "));
   const [al, setAl] = useState({ enabled: !!s.alerts.enabled, max_age: s.alerts.max_age ?? "", toast: s.alerts.toast !== false, nation: s.alerts.nation || "" });
   const [thrAll, setThrAll] = useState(asText(s.alerts.thresholds));
@@ -236,6 +238,11 @@ export function Settings() {
         <option value="">preset…</option>${Object.keys(s.formations).map((k) => html`<option>${k}</option>`)}</select>
         <input class="grow" value=${form} onInput=${(e) => setForm(e.target.value)}/>
         <button class="btn primary" onClick=${() => save({ formation: form.trim().split(/\s+/) })}>Save</button></div>
+      <p class="small mute" style="margin-top:12px">National formation (national team pages): 11 slots, empty = your club's formation.</p>
+      <div class="row"><select onChange=${(e) => e.target.value && setNatForm(s.formations[e.target.value].join(" "))}>
+        <option value="">preset…</option>${Object.keys(s.formations).map((k) => html`<option>${k}</option>`)}</select>
+        <input class="grow" value=${natForm} placeholder=${cfg.formation.join(" ")} onInput=${(e) => setNatForm(e.target.value)}/>
+        <button class="btn" onClick=${() => save({ national_formation: natForm.trim() ? natForm.trim().split(/\s+/) : [] })}>Save</button></div>
       <p class="small mute" style="margin-top:12px">FM's own order of these 11 slots in a saved team selection (the lineups the app writes).
         Load an app lineup in FM and list the positions in the order the app's plan names them, or read them off FM's
         selection: same slots as the formation, e.g. <code>GK WBR DCR DCL WBL AMR DM DM AML ST DC</code>. Empty = guess.</p>

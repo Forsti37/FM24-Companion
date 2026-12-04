@@ -4,6 +4,10 @@ A player is worth keeping when he is in the depth chart (starter or backup of an
 his best rating to come (now, his peak, or a slot he could still learn) beats the weakest player the depth chart
 holds at one of his positions, that player counted at the mean of today and his own peak (U18: his peak).
 Everyone else adds nothing: a sell candidate.
+
+Contracts to renew follow a stricter rule (user, 2026-11-18): a starter or first backup of the first team, a player whose
+peak would take such a place, or one worth at least `thresholds.renew_value`; everyone else is let go (sold before the
+contract ends: sell candidates within the renewal window carry `free_in`).
 """
 from __future__ import annotations
 
@@ -20,14 +24,17 @@ FULL_POINTS = 125          # match points a month for full development (harness)
 FUTURE_MARGIN = 0.0        # rating points a player's best must clear the weakest place-holder by to be kept
 
 
-def _weakest(chart: dict, today_only: bool = False, mode: str = "mean") -> dict[tuple[str, str], tuple[float, str]]:
+def _weakest(chart: dict, today_only: bool = False, mode: str = "mean", roles: tuple = ROLES,
+             teams: Optional[tuple] = None) -> dict[tuple[str, str], tuple[float, str]]:
     """(team key, position) -> (lowest rating held there, who) over starters and backups. A place-holder counts
     with the mean of today and his own peak (he grows too; the user chose this middle setting, 2026-11-14:
     ~240 of ~600 contracted players become sell candidates); the U18 team with its peak."""
     out: dict = {}
     for t in chart["teams"]:
+        if teams is not None and t["key"] not in teams:
+            continue
         for sl in t["slots"]:
-            for r in ROLES:
+            for r in roles:
                 c = sl.get(r)
                 if not c:
                     continue
@@ -60,14 +67,32 @@ def _places(chart: dict) -> dict[int, list[str]]:
     return where
 
 
-def _future(p, talent: Optional[dict], now: float, weakest: dict, labels: Optional[dict] = None) -> Optional[str]:
-    """Why he could still earn a place, or None."""
-    best = max(x for x in (now, (talent or {}).get("best_peak")) if x is not None)
-    positions = list((talent or {}).get("positions") or p.best_positions(15))
-    if talent and talent.get("learn_pos"):
-        positions.append(talent["learn_pos"])
-    teams = ["first", "b"] + (["u18"] if (p.age or 99) <= 18 else [])
+def _future(p, talent: Optional[dict], now: float, weakest: dict, labels: Optional[dict] = None,
+            teams: Optional[list] = None) -> Optional[str]:
+    """Why he could still earn a place, or None. Each position is judged with his own rating there: the talents
+    list's peak per formation slot, the peak in the slot he could still learn (retraining up to retrain_max_age),
+    else today's rating in that position (until 2026-11-18 his best peak anywhere was compared with every position)."""
+    from . import scale
+    from .depth import now_points
+    t = talent or {}
+    slots = t.get("slots") or {}
+    positions = list(t.get("positions") or p.best_positions(15))
+    if t.get("learn_pos"):
+        positions.append(t["learn_pos"])
+    if teams is None:
+        teams = ["first", "b"] + (["u18"] if (p.age or 99) <= 18 else [])
+
+    def value(pos: str) -> float:
+        if pos == t.get("learn_pos") and t.get("learn_peak") is not None:
+            return t["learn_peak"]
+        if pos in slots:
+            return max(slots[pos]["peak"], slots[pos]["now"])
+        if pos == t.get("peak_pos") and t.get("peak") is not None:
+            return t["peak"]
+        return scale.rating(now_points(p, pos), pos)
+
     for pos in dict.fromkeys(positions):
+        best = value(pos)
         for tk in teams:
             w = weakest.get((tk, pos))
             if w and best > w[0] + FUTURE_MARGIN:
@@ -139,6 +164,27 @@ def plan(state, talents: list[dict]) -> dict:
         if p.uid in national_uids:
             return "national team candidate"
         return None
+    # contract renewals (user's rule 2026-11-18): starter or first backup of the first team; else his peak would take
+    # such a place (first team, starters and first backups only, held at the mean of today and peak); else a market
+    # value of at least renew_value (display currency). Everyone else is let go.
+    weakest_first = _weakest(chart, mode=sell_rule, roles=("start", "backup"), teams=("first",))
+    rate = float(((state.cfg.get("currency") or {}).get("rate")) or 1.195)
+    renew_value = float(T("renew_value") or 0)
+
+    def renew_reason(p, places, talent, now) -> Optional[str]:
+        first = labels["first"] + " · "
+        for x in places:
+            if x.startswith(first) and (x.endswith(" start") or x.endswith(" backup")):
+                return x
+        grow = _future(p, talent, now, weakest_first, labels, teams=["first"])
+        if grow:
+            return "can get better: " + grow
+        # Player+0x1D4 holds the asking price you set for your own players (the user, 2026-11-18), not what a buyer
+        # would pay: value_est is FM's stored market value (value.market_value)
+        if renew_value and p.value_est and p.value_est * rate >= renew_value:
+            return f"market value {p.value_est * rate / 1e6:.1f} M"
+        return None
+
     loan_pts = float(_st.get(state.cfg, "rules.loan_points", 100))
     top_pts = float(FULL_POINTS)
     weakest_now = _weakest(chart, mode="today")         if analysis.national(alerts) and _st.get(state.cfg, "rules.nation_mild_sell", True) else {}
@@ -148,6 +194,7 @@ def plan(state, talents: list[dict]) -> dict:
         places = where.get(p.uid, [])
         base = {"uid": p.uid, "name": p.name, "age": p.age, "ca": p.ca, "pa": p.pa, "now": now, "interest": state.interest(p),
                 "peak": (t or {}).get("best_peak", now), "positions": p.best_positions(15), "value": p.value,
+                "value_est": p.value_est,
                 "wage": p.wage, "contract_expires": p.contract_expires, "team": p.team, "loan_club": p.loan_club,
                 "depth": places, "youth_contract": p.youth_contract, "injured": p.injured}
         future = None if places else _future(p, t, now, weakest, labels)
@@ -161,15 +208,22 @@ def plan(state, talents: list[dict]) -> dict:
             base["reason"] = ("not in the depth chart, and even at his peak not better than the weakest player there "
                               "(counted between today and his own peak)")
             base["listed"] = p.transfer_listed
+            exp0 = p.contract_expires
+            if (exp0 and not p.pending_contract and today <= date.fromisoformat(exp0[:10]) <= horizon
+                    and not renew_reason(p, places, t, now)):
+                # sell him before he can leave on a free (user, 2026-11-18: loanees especially)
+                base["free_in"] = round((date.fromisoformat(exp0[:10]) - today).days / 30.4, 1)
             sell.append(base)
         elif places and (p.age or 0) >= OLD_AGE and all(" start" not in x for x in places):
             base["reason"] = f"{p.age}, backup only — declines from 31"
             fading.append(base)
-        keep = bool(places or future)
         exp = p.contract_expires
         worthy = contract_worthy(p, places)
-        if keep and worthy and exp and not p.pending_contract and today <= date.fromisoformat(exp[:10]) <= horizon:
-            renew.append({**base, "why": worthy,
+        why = renew_reason(p, places, t, now)
+        if why and exp and not p.pending_contract and today <= date.fromisoformat(exp[:10]) <= horizon:
+            if p.loan_club:
+                why = f"on loan at {p.loan_club}; {why}"
+            renew.append({**base, "why": why,
                           "months_left": round((date.fromisoformat(exp[:10]) - today).days / 30.4, 1)})
         room = (t or {}).get("gain")
         # loan candidates: still growing, no place in any of your three teams, not out on loan yet -> minutes elsewhere
@@ -211,7 +265,7 @@ def plan(state, talents: list[dict]) -> dict:
     renew.sort(key=lambda r: r["contract_expires"])
     loan_out.sort(key=lambda r: -(r["room"] or 0))
     return {"sell": sell, "fading": fading, "renew": renew, "loans": loans, "youth": youth, "loan_out": loan_out,
-            "renew_months": renew_months, "game_date": state.game_date}
+            "renew_months": renew_months, "renew_value": renew_value / rate, "game_date": state.game_date}
 
 
 # ---------------------------------------------------------------------------- managed shortlists

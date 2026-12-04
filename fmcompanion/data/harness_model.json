@@ -1,6 +1,6 @@
 {
  "source": "FM-24-Match-Harness lab runs in the user's game (data/experiments/report.json, Nov 2026): our XI (3 CB, 2 WB, 2 DM, 2 wide AM, 1 ST) vs mirror and Man City, 10k paired seeds per confirmed arm; fitted by scripts/fit_harness_model.py with priors (attribute scale 0.5 +- 0.5, group weight 1 +- 0.5)",
- "_fullbacks": "T21 (2026-11-15): one WBR 12 -> 20 in everything +8.4, attacking attributes only +0.0, defending +0.6, physical +5.4 season points; full-back weights per attribute group scaled to these",
+ "_fullbacks": "T24 (2026-12-04): both wing-backs to 20 in one attribute at a time, 26 arms x 10k paired seeds x 2 opponents (SE 0.43 season points per arm); joint GLS with T16 FB arms and T21 group arms, priors scale x old weight +- 0.5 / linear +- 0.1: FB group weights and linear_group.FB from it, fb_fit = per-attribute effect with SE. Only pace and acceleration are clearly non-zero",
  "attribute_scale": {
   "pace": 0.665,
   "acceleration": 0.594,
@@ -27,105 +27,119 @@
  "group_weight": {
   "pace": {
    "CB": 1.259,
-   "FB": 0.899,
+   "FB": 0.721,
    "CM": 0.992,
    "W": 1.195,
    "ST": 0.272
   },
   "acceleration": {
    "CB": 1.102,
-   "FB": 0.855,
+   "FB": 0.713,
    "CM": 0.965,
    "W": 1.289,
    "ST": 0.686
   },
   "dribbling": {
    "CB": 1.451,
-   "FB": 0.435,
+   "FB": 0.877,
    "CM": 1.006,
    "W": 1.045,
    "ST": 0.555
   },
   "jumping_reach": {
    "CB": 2.068,
-   "FB": 0.195,
+   "FB": 0.307,
    "CM": 0.424,
    "W": 0.965,
    "ST": 0.628
   },
   "anticipation": {
    "CB": 0.876,
-   "FB": 0.794,
+   "FB": 0.555,
    "CM": 0.893,
    "W": 1.275,
    "ST": 1.465
   },
   "work_rate": {
    "CB": 1.004,
-   "FB": 0.774,
+   "FB": 0.387,
    "CM": 0.804,
    "W": 1.274,
    "ST": 1.474
   },
   "heading": {
    "CB": 1.471,
-   "FB": 0.806,
+   "FB": 0.802,
    "CM": 0.797,
    "W": 0.797,
    "ST": 0.804
   },
   "crossing": {
    "CB": 0.698,
-   "FB": 0.964,
+   "FB": 2.305,
    "CM": 0.924,
    "W": 1.387,
    "ST": 1.085
   },
   "finishing": {
    "CB": 0.698,
-   "FB": 0.964,
+   "FB": 2.315,
    "CM": 0.924,
    "W": 1.387,
    "ST": 1.085
   },
   "long_shots": {
    "CB": 0.698,
-   "FB": 0.964,
+   "FB": 0.138,
    "CM": 0.924,
    "W": 1.387,
    "ST": 1.085
   },
-  "concentration": {
+  "decisions": {
    "CB": 0.698,
-   "FB": 1.113,
-   "CM": 0.924,
-   "W": 1.387,
-   "ST": 1.085
-  },
-  "agility": {
-   "CB": 0.698,
-   "FB": 1.254,
-   "CM": 0.924,
-   "W": 1.387,
-   "ST": 1.085
-  },
-  "balance": {
-   "CB": 0.698,
-   "FB": 1.254,
-   "CM": 0.924,
-   "W": 1.387,
-   "ST": 1.085
-  },
-  "stamina": {
-   "CB": 0.698,
-   "FB": 1.254,
+   "FB": 2.293,
    "CM": 0.924,
    "W": 1.387,
    "ST": 1.085
   },
   "strength": {
    "CB": 0.698,
-   "FB": 1.254,
+   "FB": 1.2,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "stamina": {
+   "CB": 0.698,
+   "FB": 0.936,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "balance": {
+   "CB": 0.698,
+   "FB": 1.221,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "agility": {
+   "CB": 0.698,
+   "FB": 0.795,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "composure": {
+   "CB": 0.698,
+   "FB": 0.0,
+   "CM": 0.924,
+   "W": 1.387,
+   "ST": 1.085
+  },
+  "concentration": {
+   "CB": 0.698,
+   "FB": 2.036,
    "CM": 0.924,
    "W": 1.387,
    "ST": 1.085
@@ -148,11 +162,11 @@
  "validation": {
   "spread13": {
    "harness": 11.32,
-   "fitted": 11.7
+   "fitted": 11.8
   },
   "spread14": {
    "harness": 23.53,
-   "fitted": 23.5
+   "fitted": 23.7
   },
   "star20_ST": {
    "harness": 7.94,
@@ -172,39 +186,39 @@
   },
   "star20_WBR": {
    "harness": 8.43,
-   "fitted": 7.4
+   "fitted": 7.7
   },
   "wbr_attack20": {
    "harness": 0.04,
-   "fitted": 0.7
+   "fitted": 1.5
   },
   "wbr_defence20": {
    "harness": 0.56,
-   "fitted": 0.4
+   "fitted": 0.7
   },
   "wbr_physical20": {
    "harness": 5.44,
-   "fitted": 5.3
+   "fitted": 4.3
   },
   "pace5": {
    "harness": -42.87,
-   "fitted": -46.1
+   "fitted": -44.5
   },
   "pace10": {
    "harness": -23.83,
-   "fitted": -21.9
+   "fitted": -21.1
   },
   "pace20": {
    "harness": 7.9,
-   "fitted": 7.7
+   "fitted": 7.4
   },
   "acceleration10": {
    "harness": -20.13,
-   "fitted": -20.3
+   "fitted": -19.7
   },
   "anticipation5": {
    "harness": -6.32,
-   "fitted": -6.6
+   "fitted": -6.3
   },
   "CB_pace6": {
    "harness": -13.6,
@@ -212,7 +226,7 @@
   },
   "FB_pace6": {
    "harness": -5.61,
-   "fitted": -7.2
+   "fitted": -5.8
   },
   "CM_pace6": {
    "harness": -6.97,
@@ -237,6 +251,110 @@
   "CB_dribbling18": {
    "harness": 4.31,
    "fitted": 3.1
+  },
+  "FB_tackling4": {
+   "harness": 0.6,
+   "fitted": 0.3
+  },
+  "FB_marking4": {
+   "harness": 0.4,
+   "fitted": 0.1
+  },
+  "FB_positioning4": {
+   "harness": -0.3,
+   "fitted": -0.5
+  },
+  "FB_anticipation4": {
+   "harness": -0.8,
+   "fitted": -0.7
+  },
+  "FB_concentration4": {
+   "harness": -0.9,
+   "fitted": -1.0
+  },
+  "FB_heading4": {
+   "harness": 0.4,
+   "fitted": -0.1
+  },
+  "FB_bravery4": {
+   "harness": 0.7,
+   "fitted": 0.5
+  },
+  "FB_stamina4": {
+   "harness": -0.6,
+   "fitted": -0.9
+  },
+  "FB_work_rate4": {
+   "harness": -0.9,
+   "fitted": -0.7
+  },
+  "FB_strength4": {
+   "harness": -0.3,
+   "fitted": -0.7
+  },
+  "FB_agility4": {
+   "harness": -0.5,
+   "fitted": -0.6
+  },
+  "FB_balance4": {
+   "harness": -0.4,
+   "fitted": -0.7
+  },
+  "FB_jumping_reach4": {
+   "harness": -0.5,
+   "fitted": -0.2
+  },
+  "FB_decisions4": {
+   "harness": -0.2,
+   "fitted": -0.1
+  },
+  "FB_composure4": {
+   "harness": 0.6,
+   "fitted": 0.4
+  },
+  "FB_teamwork4": {
+   "harness": 0.8,
+   "fitted": 0.6
+  },
+  "FB_aggression4": {
+   "harness": 0.4,
+   "fitted": 0.2
+  },
+  "FB_crossing4": {
+   "harness": -0.2,
+   "fitted": -0.3
+  },
+  "FB_dribbling4": {
+   "harness": -1.2,
+   "fitted": -0.9
+  },
+  "FB_passing4": {
+   "harness": 1.1,
+   "fitted": 0.8
+  },
+  "FB_first_touch4": {
+   "harness": 0.2,
+   "fitted": 0.0
+  },
+  "FB_technique4": {
+   "harness": 0.3,
+   "fitted": 0.1
+  },
+  "FB_off_the_ball4": {
+   "harness": 0.7,
+   "fitted": 0.5
+  },
+  "FB_vision4": {
+   "harness": -0.0,
+   "fitted": -0.2
+  },
+  "FB_flair4": {
+   "harness": 0.1,
+   "fitted": -0.1
+  },
+  "FB_shooting4": {
+   "harness": 0.2,
+   "fitted": -0.0
   }
  },
  "gk_pts_per_point": {
@@ -258,6 +376,171 @@
   "teamwork": 0.0118,
   "bravery": 0.0029,
   "leadership": 0.0109
+ },
+ "_linear_group": "per position group where measured on its own (T24 full-backs), overrides linear",
+ "linear_group": {
+  "FB": {
+   "marking": 0.0,
+   "off_the_ball": 0.0,
+   "passing": 0.0,
+   "tackling": 0.0,
+   "vision": 0.0137,
+   "positioning": 0.0215,
+   "first_touch": 0.0,
+   "technique": 0.0,
+   "flair": 0.0053,
+   "teamwork": 0.0,
+   "bravery": 0.0,
+   "aggression": 0.0
+  }
+ },
+ "_fb_fit": "T24: one full-back 10 -> 15, season points [value, SE, kind] (scripts/fit_harness_model.py 3c)",
+ "fb_fit": {
+  "crossing": [
+   0.06,
+   0.08,
+   "curve"
+  ],
+  "dribbling": [
+   0.37,
+   0.12,
+   "curve"
+  ],
+  "finishing": [
+   0.5,
+   0.3,
+   "curve"
+  ],
+  "heading": [
+   0.01,
+   0.05,
+   "curve"
+  ],
+  "long_shots": [
+   0.0,
+   0.0,
+   "curve"
+  ],
+  "marking": [
+   -0.03,
+   0.14,
+   "linear"
+  ],
+  "off_the_ball": [
+   -0.15,
+   0.13,
+   "linear"
+  ],
+  "passing": [
+   -0.3,
+   0.15,
+   "linear"
+  ],
+  "tackling": [
+   -0.11,
+   0.13,
+   "linear"
+  ],
+  "vision": [
+   0.07,
+   0.13,
+   "linear"
+  ],
+  "anticipation": [
+   0.16,
+   0.08,
+   "curve"
+  ],
+  "decisions": [
+   0.15,
+   0.14,
+   "curve"
+  ],
+  "positioning": [
+   0.11,
+   0.1,
+   "linear"
+  ],
+  "first_touch": [
+   -0.01,
+   0.11,
+   "linear"
+  ],
+  "technique": [
+   -0.04,
+   0.13,
+   "linear"
+  ],
+  "flair": [
+   0.03,
+   0.17,
+   "linear"
+  ],
+  "teamwork": [
+   -0.16,
+   0.11,
+   "linear"
+  ],
+  "work_rate": [
+   0.06,
+   0.04,
+   "curve"
+  ],
+  "acceleration": [
+   1.04,
+   0.09,
+   "curve"
+  ],
+  "strength": [
+   0.15,
+   0.06,
+   "curve"
+  ],
+  "stamina": [
+   0.13,
+   0.05,
+   "curve"
+  ],
+  "pace": [
+   1.09,
+   0.08,
+   "curve"
+  ],
+  "jumping_reach": [
+   0.21,
+   0.15,
+   "curve"
+  ],
+  "balance": [
+   0.06,
+   0.03,
+   "curve"
+  ],
+  "bravery": [
+   -0.12,
+   0.08,
+   "linear"
+  ],
+  "aggression": [
+   -0.05,
+   0.11,
+   "linear"
+  ],
+  "agility": [
+   0.1,
+   0.07,
+   "curve"
+  ],
+  "composure": [
+   -0.06,
+   0.06,
+   "curve"
+  ],
+  "concentration": [
+   0.15,
+   0.06,
+   "curve"
+  ]
  },
  "_interaction": "whole-XI synergy when pace+acceleration and the other attribute both go 10 -> 20 (T9), beyond the two main effects: [points, SE]; per player = points / 10",
  "interaction": {

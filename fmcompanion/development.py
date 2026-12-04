@@ -3,7 +3,7 @@
 Per month (on the player's development day, row_id % 28 + 1), mean CA change by age and match-point band
 (research.H_GROWTH): ~1.6 a month at 15-17 with 125+ points, ~0.6-1.2 at 18, 0.4-0.8 at 19-20, 0.6 at 21 and
 0.4 at 22-23 only with 150 points, ~0.1 at 24-26, ~0 at 27-30, falling from 31. Under 125 points a month
-growth is braked at every age. Professionalism and ambition scale it (0.65-1.5x); the hidden development
+growth is braked at every age. Professionalism and ambition scale it (0.64-1.19x, ambition saturates at 10: T23); the hidden development
 ceiling (ceiling.py) stops it. LightningFlik's function (thread 20900) described the shape but was ~2x too
 fast here; its late-bloomer curve is still used, scaled.
 Match points ~0.3 per senior minute for established seniors, ~0.5 for youngsters; friendlies low.
@@ -36,41 +36,18 @@ def _lerp(x, x0, y0, x1, y1):
     return y0 + t * (y1 - y0)
 
 
-def _adult(age: int, band: int) -> float:
-    i = R.POINT_BANDS.index(band)
-    ages = sorted(R.ADULT_CURVE)
-    if age <= ages[0]:
-        return R.ADULT_CURVE[ages[0]][i]
-    if age >= ages[-1]:
-        return R.ADULT_CURVE[ages[-1]][i]
-    for a0, a1 in zip(ages, ages[1:]):
-        if a0 <= age <= a1:
-            return _lerp(age, a0, R.ADULT_CURVE[a0][i], a1, R.ADULT_CURVE[a1][i])
-    return 0.0
-
-
-def _mental_factor(prof: float, det: float, amb: float, band: int) -> float:
-    col = 0 if band <= 80 else 1
-    ref = R.REFERENCE_MENTAL
-    f = (_lerp(prof, 1, R.PROF_EFFECT[1][col], ref, 1.0) if prof < ref
-         else _lerp(prof, ref, 1.0, 20, R.PROF_EFFECT[20][col]))
-    if det < ref:
-        f *= _lerp(det, 1, R.DETERMINATION_LOW[col], ref, 1.0)
-    if amb < ref:
-        f *= _lerp(amb, 1, R.AMBITION_LOW[col], ref, 1.0)
-    return f
-
-
 def monthly_ca(age: int, points: float, prof: float = 12, det: float = 12, amb: float = 12,
                late_bloomer: bool = False) -> float:
     """Mean CA change in one development month (harness HD: FM's own routine in your game).
 
     By age and match-point band (under 20 points / 20..150+), times professionalism and ambition factors.
-    Negative from 31 (decline). Determination showed no clear effect and is ignored. Late bloomers: the
-    harness had none in its sample, so LF's late-bloomer curve, scaled like the harness youth path (x0.55)."""
+    Negative from 31 (decline). Determination showed no clear effect and is ignored. Late bloomers: x1.11 up to
+    18 (harness T25); from 19 LF's late-bloomer curve, scaled like the harness youth path (x0.55), still unmeasured."""
     a = min(max(int(age), min(R.H_GROWTH)), max(R.H_GROWTH))
     band = -1 if points < 20 else R.POINT_BANDS[1:].index(_band(min(points, 150)))
     g = R.H_GROWTH[a][band]
+    if late_bloomer and age <= 18 and g > 0:
+        g *= R.LATE_BLOOMER_YOUTH_FACTOR                  # measured (T25)
     if late_bloomer and age in R.LATE_BLOOMER_CURVE:
         g = max(g, 0.55 * R.LATE_BLOOMER_CURVE[age])
     if g > 0:
@@ -364,4 +341,3 @@ def plan(players: list[Player], formation: list[str]) -> list[dict]:
     return rows
 
 
-TEAM_TRAINING = R.TRAINING_SCHEDULE

@@ -64,7 +64,15 @@ class SaveContext:
     team_fixtures: dict = field(default_factory=dict)    # TEAM row id (TEAM+0x08) -> fixtures, every team you train
     board: list = field(default_factory=list)            # your club's board (docs/re/club-board.md)
     intl_duty: dict = field(default_factory=dict)        # uid -> {start, end, nation}: away with a national team
+    national: dict = field(default_factory=dict)         # nation -> {reputation, uids, fixtures}: senior national teams
+    captains: dict = field(default_factory=dict)         # TEAM row id -> {team, captain, vice} (uids; None = not set)
+    value_est: dict = field(default_factory=dict)        # uid -> FM's market value in GBP (value.market_value)
+    coaching: dict = field(default_factory=dict)         # TEAM row id -> coaches, assignment (docs/re/coaches.md)
     problems: list = field(default_factory=list)
+
+
+# FUN_141DFB4A0: competition types the zone rule treats as cup-like
+CUP_LIKE_TYPES = frozenset({6, 7, 10, 11, 15, 16, 17, 18, 19, 20, 24, 25, 27, 29, 100, 101, 102, 103, 104})
 
 
 class FM24Context:
@@ -145,6 +153,11 @@ class FM24Context:
     def finances(self, club: int) -> dict:
         return self.r.club_finances(club)
 
+    def _team_rep(self, team: Optional[int]) -> Optional[int]:
+        raw = self.src.read(team + 0xA8, 2) if team else None
+        v = struct.unpack("<H", raw)[0] if raw and len(raw) == 2 else None
+        return v if v is not None and 0 < v <= 10000 else None
+
     def teams(self, club: int) -> list[dict]:
         """The club's teams (first team, academy, reserves) with their squad lists."""
         out = []
@@ -159,7 +172,7 @@ class FM24Context:
                     if uid:
                         uids.append(uid)
             out.append({"id": self.src.u32(team + 0x0C), "name": self.r.string(self.src.u64(team + TEAM_NAME)),
-                        "uids": uids})
+                        "uids": uids, "reputation": self._team_rep(team)})
         return out
 
     def intl_duty(self) -> dict:
@@ -268,10 +281,8 @@ class FM24Context:
     def fixtures(self, team: int) -> list[dict]:
         return self.fixtures_for([team])[team]
 
-    def fixtures_for(self, teams: list[int]) -> dict[int, list[dict]]:
-        """Fixtures of several TEAMs in one pass over FM's fixture lists."""
-        want = set(teams)
-        found: dict[int, list] = {t: [] for t in teams}
+    def _all_fixtures(self):
+        """(FIXTURE*, its first 0x6C bytes, season year) for every fixture in FM's fixture lists."""
         seen = set()
         for g in self._globals(FIXTURES_SIG):
             wrapper = self.src.u64(g)
@@ -284,37 +295,193 @@ class FM24Context:
                 days = self.src.read(grp, 366 * 8)
                 if not days:
                     continue
-                for di, (bucket,) in enumerate(struct.iter_unpack("<Q", days)):
+                for (bucket,) in struct.iter_unpack("<Q", days):
                     if not bucket:
                         continue
                     for fx in self._vec(bucket, 512):
                         raw = self.src.read(fx, 0x6C)
-                        if not raw:
-                            continue
-                        home, away, fname = struct.unpack_from("<QQ", raw, 8) + (struct.unpack_from("<Q", raw, 0x20)[0],)
-                        team = home if home in want else away if away in want else None
-                        if team is None:
-                            continue
-                        out = found[team]
-                        when = decode_packed(struct.unpack_from("<I", raw, 0x4C)[0])
-                        comp = self.src.u64(fname + 0x18) if fname else None
-                        cname = self._entry(self.src.u64(comp + 0x48)) if comp else ""
-                        # COMP+0x180: competition reputation 0..200 (docs/re/match-importance.md; FM's development
-                        # routine uses it / 10 as the played level)
-                        crep = ((self.src.u32(comp + 0x180) or 0) & 0xFFFF) if comp else 0
-                        opp = away if home == team else home
-                        oclub = self.src.u64(opp + 0x30)
-                        result = self._rtti(fx) == ".?AVFIXTURE_RESULT@sicomps@@"
-                        out.append({"date": when.isoformat() if when else None, "competition": cname,
-                                    "home": home == team,
-                                    "opponent": self._entry(self.src.u64(oclub + 0xC0)) if oclub else "",
-                                    "score": [raw[0x64], raw[0x68]] if result else None, "year": year,
-                                    "comp_rep": crep if 0 < crep <= 200 else None})
-        res = {}
-        for t, out in found.items():
-            uniq = {(f["date"], f["opponent"], f["competition"]): f for f in out}
-            res[t] = sorted(uniq.values(), key=lambda f: f["date"] or "")
-        return res
+                        if raw:
+                            yield fx, raw, year
+
+    def _fixture(self, fx: int, raw: bytes, year: int, team: int, opponent_name=None) -> dict:
+        home, away, fname = struct.unpack_from("<QQ", raw, 8) + (struct.unpack_from("<Q", raw, 0x20)[0],)
+        when = decode_packed(struct.unpack_from("<I", raw, 0x4C)[0])
+        comp = self.src.u64(fname + 0x18) if fname else None
+        cname = self._entry(self.src.u64(comp + 0x48)) if comp else ""
+        # COMP+0x180: competition reputation 0..200 (docs/re/match-importance.md; FM's development
+        # routine uses it / 10 as the played level)
+        crep = ((self.src.u32(comp + 0x180) or 0) & 0xFFFF) if comp else 0
+        opp = away if home == team else home
+        if opponent_name is None:
+            oclub = self.src.u64(opp + 0x30)
+            oname = self._entry(self.src.u64(oclub + 0xC0)) if oclub else ""
+        else:
+            oname = opponent_name(opp)
+        result = self._rtti(fx) == ".?AVFIXTURE_RESULT@sicomps@@"
+        # the engine's competition kind (match+0x68A, fm.exe 0x1C31F490 ported in matchkindprobe) and both teams'
+        # standing rows: they decide the match importance (docs/re/consistency-important-matches.md, third pass)
+        kind = top = None
+        if comp:
+            from .matchkindprobe import kind_byte
+            try:
+                kind = kind_byte(self.src, comp, None)[0]
+            except Exception:                            # pragma: no cover - live only
+                kind = None
+            top = (self.src.read(comp + 0x1A2, 1) or bytes([255]))[0]
+        return {"date": when.isoformat() if when else None, "competition": cname, "home": home == team,
+                "opponent": oname, "score": [raw[0x64], raw[0x68]] if result else None, "year": year,
+                "comp_rep": crep if 0 < crep <= 200 else None, "kind": kind, "comp_level": top,
+                "league": self._league_rules(comp) if comp and kind == 4 and not result else None,
+                "standing": self._standing(team, comp) if comp and not result else None,
+                "opp_standing": self._standing(opp, comp) if comp and not result else None,
+                # TEAM+0xA8 = team reputation 0..10000 (the engine's MATCH_TEAM+0x112; docs/re/
+                # consistency-important-matches.md): drives match importance and stature
+                "team_rep": self._team_rep(team), "opp_rep": self._team_rep(opp),
+                "crowd": self._crowd(home, away, raw if result else None)}
+
+    def _crowd(self, home: int, away: int, result: Optional[bytes]) -> Optional[dict]:
+        """Crowd of a fixture (docs/re/attendance.md): the home team's stadium capacity (TEAM+0x78 -> +0x6C); a played
+        FIXTURE_RESULT keeps attendance +0x5C (home + away fans) and away fans +0x60; a future fixture gets the
+        sixth-pass predictor (attprobe.predict: club average/minimum attendance [club+0xB0], season tickets, 95 % / 5 %
+        caps; home error ~11 %). Capacity is today's, also for older results."""
+        try:
+            from .venueprobe import team_stadium
+            from .attprobe import predict
+            cap = (team_stadium(self.src, home) or {}).get("capacity") or 0
+            if not cap:
+                return None
+            if result is not None:
+                att, away_fans = struct.unpack_from("<II", result, 0x5C)
+                if not att or att > 2 * cap + 1000:
+                    return {"capacity": cap}
+                return {"capacity": cap, "home_fans": att - min(away_fans, att), "away_fans": away_fans, "predicted": False}
+            pr = predict(self.src, home, away, cap)
+            return {"capacity": cap, "home_fans": pr[0], "away_fans": pr[1], "predicted": True} if pr else {"capacity": cap}
+        except Exception:                                   # pragma: no cover - live only
+            return None
+
+    def _league_rules(self, comp: int) -> Optional[dict]:
+        """Table zones of a league (docs/re/consistency-important-matches.md, fourth and sixth pass): COMP+0xB0 rules,
+        +0x1C0 stage vector, first LEAGUE_STAGE +0xC8 -> data D: +0x6F teams N, +0x7B promotion, +0x7C promotion play-off,
+        +0x7D relegation play-off, +0x7E direct relegation places, u64 +0x60 flags (bit 0/7 champion, 1 promotion, 2
+        qualification stage); +0x298 fate rules: LEAGUE_FATE_ACTION_RELEGATION +0x19 = relegated teams (`rel`),
+        SET_LEAGUE_FATE (+0x15 sub-type, +0x18 key). COMP+0x349 > 0 = there is a division to be promoted to; rules+0x23C type
+        (cup-like types)."""
+        cache = self.__dict__.setdefault("_league_cache", {})
+        if comp in cache:
+            return cache[comp]
+        out = None
+        rules = self.src.u64(comp + 0xB0)
+        sb, se = (self.src.u64(rules + 0x1C0), self.src.u64(rules + 0x1C8)) if rules else (0, 0)
+        for i in range(((se - sb) // 8) if sb and se >= sb and se - sb <= 8 * 32 else 0):
+            st = self.src.u64(sb + i * 8)
+            if not st or not (self._rtti(st) or "").startswith(".?AVLEAGUE_STAGE"):
+                continue
+            d = self.src.u64(st + 0xC8)
+            b = self.src.read(d, 0x80) if d else None
+            if not b:
+                continue
+            rel, fates = 0, []
+            rb, re_ = self.src.u64(d + 0x298), self.src.u64(d + 0x2A0)
+            for k in range(((re_ - rb) // 8) if rb and re_ >= rb and re_ - rb <= 8 * 32 else 0):
+                r = self.src.u64(rb + k * 8)
+                cls = (self._rtti(r) or "") if r else ""
+                raw = self.src.read(r, 0x20) if r else None
+                if not raw:
+                    continue
+                if cls.startswith(".?AVLEAGUE_FATE_ACTION_RELEGATION@"):
+                    rel = max(rel, raw[0x19])
+                elif cls.startswith(".?AVLEAGUE_FATE_ACTION_SET_LEAGUE_FATE@"):
+                    fates.append([raw[0x15], raw[0x18]])
+            flags = struct.unpack_from("<Q", b, 0x60)[0]
+            ctype = (self.src.read(rules + 0x23C, 1) or bytes([255]))[0]
+            higher = (self.src.read(comp + 0x349, 1) or bytes([0]))[0]
+            out = {"teams": b[0x6F], "promotion": b[0x7B], "promotion_playoff": b[0x7C], "relegation_playoff": b[0x7D],
+                   "relegation": b[0x7E], "flags": flags & 0xFF, "rel": rel, "fates": fates, "has_higher": higher > 0,
+                   "cup_like": ctype in CUP_LIKE_TYPES, "lower": bool(flags & 2), "relegation_rule": rel > 0}
+            break
+        cache[comp] = out
+        return out
+
+    def _standing(self, team: int, comp: int) -> Optional[dict]:
+        """The team's row in a competition: TEAM+0xA0 -> +0x50/+0x58 vector of 0x18-byte records {COMP*, ROW*, u8 stage
+        (0xFF = whole competition)}; ROW +0x26 position (0-based, ties share the best place), +0x27 / +0x28 best / worst
+        still reachable, +0x31 unique position under the full tie-break, +0x32 / +0x33 tie-shared best / worst variant —
+        the three positions the match's table check uses (docs/re/consistency-important-matches.md fifth pass)."""
+        a0 = self.src.u64(team + 0xA0) if team else None
+        if not a0:
+            return None
+        b, e = self.src.u64(a0 + 0x50), self.src.u64(a0 + 0x58)
+        if not b or not e or e <= b or (e - b) > 0x18 * 64:
+            return None
+        raw = self.src.read(b, e - b) or b""
+        best = None
+        for i in range(0, len(raw) - 0x17, 0x18):
+            c, row, stage = struct.unpack_from("<QQB", raw, i)
+            if c == comp and row and (best is None or stage == 0xFF):
+                best = row
+        r = self.src.read(best, 0x38) if best else None
+        if not r:
+            return None
+        return {"pos": r[0x26], "best": r[0x27], "worst": r[0x28], "tb": r[0x31], "tb_best": r[0x32], "tb_worst": r[0x33]}
+
+    @staticmethod
+    def _dedupe(out: list) -> list:
+        uniq = {(f["date"], f["opponent"], f["competition"]): f for f in out}
+        return sorted(uniq.values(), key=lambda f: f["date"] or "")
+
+    def fixtures_for(self, teams: list[int]) -> dict[int, list[dict]]:
+        """Fixtures of several TEAMs in one pass over FM's fixture lists."""
+        want = set(teams)
+        found: dict[int, list] = {t: [] for t in teams}
+        for fx, raw, year in self._all_fixtures():
+            home, away = struct.unpack_from("<QQ", raw, 8)
+            team = home if home in want else away if away in want else None
+            if team is not None:
+                found[team].append(self._fixture(fx, raw, year, team))
+        return {t: self._dedupe(out) for t, out in found.items()}
+
+    def national_teams(self) -> dict:
+        """Senior national teams (docs/re/national-teams.md). Fixtures name NATIONAL_TEAM objects as their teams; their
+        +0x30 is a NATIONAL_TEAM_CONTAINER with the NATION at +0x170. A nation has several (senior, U21, U19, U17): the
+        senior one has the highest reputation (TEAM+0xA8). Its +0x38 squad is FM's current call-up.
+        Returns {nation name: {"reputation", "uids", "fixtures"}}."""
+        nation_of: dict = {}
+
+        def nation(t):
+            if t not in nation_of:
+                c = self.src.u64(t + 0x30) if t else None
+                name = None
+                if c and self._rtti(c) == ".?AVNATIONAL_TEAM_CONTAINER@db@@":
+                    n = self.src.u64(c + 0x170)
+                    name = self.r.string(self.src.u64(n + 0x18)) if n else None
+                nation_of[t] = name
+            return nation_of[t]
+
+        by_team: dict = {}
+        for fx, raw, year in self._all_fixtures():
+            home, away = struct.unpack_from("<QQ", raw, 8)
+            for t in (home, away):
+                if nation(t):
+                    by_team.setdefault(t, []).append((fx, raw, year))
+        senior: dict = {}
+        for t in by_team:
+            rep = self._team_rep(t) or 0
+            if rep > senior.get(nation(t), (None, -1))[1]:
+                senior[nation(t)] = (t, rep)
+        out = {}
+        for name, (t, rep) in senior.items():
+            uids = []
+            for p in self._vec(t + TEAM_SQUAD, 64):
+                person = p + PERSON_IN_PLAYER
+                if person in self.persons:
+                    uid = self.src.u32(person + 0x0C)
+                    if uid:
+                        uids.append(uid)
+            fixtures = [self._fixture(fx, raw, year, t, opponent_name=lambda o: nation(o) or "")
+                        for fx, raw, year in by_team[t]]
+            out[name] = {"reputation": rep, "uids": uids, "fixtures": self._dedupe(fixtures)}
+        return out
 
     # shortlists / targets ----------------------------------------------------------------
     def shortlists(self, human: int) -> dict:
@@ -364,7 +531,8 @@ class FM24Context:
                          ("targets", lambda: self.targets(staff)),
                          ("teams", lambda: self.teams(club)),
                          ("board", lambda: self.board(club)),
-                         ("intl_duty", lambda: self.intl_duty())):
+                         ("intl_duty", lambda: self.intl_duty()),
+                         ("national", lambda: self.national_teams())):
             try:
                 setattr(ctx, name, fn())
             except Exception as e:                       # pragma: no cover - live only
@@ -389,4 +557,50 @@ class FM24Context:
             ctx.training_week, ctx.individual = self.training(person, team, squad_persons)
         except Exception as e:                           # pragma: no cover
             ctx.problems.append(f"training: {e}")
+        try:
+            from .staffprobe import coaching
+            ctx.coaching = coaching(self.src, self.r, self, person, team, club)
+        except Exception as e:                           # pragma: no cover - live only
+            ctx.problems.append(f"coaching: {e}")
+        try:
+            ctx.captains = self.captains(managed, staff)
+        except Exception as e:                           # pragma: no cover - live only
+            ctx.problems.append(f"captains: {e}")
+        try:
+            ctx.value_est = self.value_estimates(squad_persons)
+        except Exception as e:                           # pragma: no cover - live only
+            ctx.problems.append(f"value estimates: {e}")
         return ctx
+
+    def value_estimates(self, persons: list[int]) -> dict:
+        """FM's market value of your players: the stored Player+0x1D0, the value.py formula only where FM has none
+        (Player+0x1D4 is your asking price, not the value). GBP."""
+        from ..value import value_inputs, market_value
+        out, cache = {}, {}
+        for person in persons:
+            try:
+                i = value_inputs(self.src, person, cache)
+                if i:
+                    out[str(self.src.u32(person + 0x0C))] = market_value(i)
+            except Exception:                            # pragma: no cover - live only
+                continue
+        return out
+
+    def captains(self, teams: list[int], staff: int) -> dict:
+        """Captain and vice-captain of every team you train (docs/re/captain.md): TACTICS_HOLDER+0x00, the first
+        taker vector of the human's tactics record, person row ids mapped to uids through the team's squad."""
+        from .captainprobe import holder, _u32_vec, CAPTAIN_VEC
+        out = {}
+        for tm in teams:
+            rows = {}
+            for p in self._vec(tm + TEAM_SQUAD, 512):
+                person = p + PERSON_IN_PLAYER
+                if person in self.persons:
+                    rows[self.src.u32(person + 0x08)] = self.src.u32(person + 0x0C)
+            h = holder(self.src, tm, staff)
+            ids = [r for r in (_u32_vec(self.src, h + CAPTAIN_VEC) if h else []) if r != 0xFFFFFFFF]
+            pick = [rows.get(r) for r in ids[:2]] + [None, None]
+            name = self.r.string(self.src.u64(tm + TEAM_NAME)) or None
+            out[str(self.src.u32(tm + 0x08))] = {"team": name, "captain": pick[0], "vice": pick[1],
+                                                  "order": [rows.get(r) for r in ids], "holder": bool(h)}
+        return out

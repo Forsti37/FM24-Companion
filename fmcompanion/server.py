@@ -23,6 +23,9 @@ from urllib.parse import parse_qs, urlparse
 from . import analysis
 from . import depth
 from . import fields
+from . import training_model
+from . import importance
+from . import crowd as crowd_mod
 from . import gamefiles
 from . import settings
 from . import ceiling
@@ -31,7 +34,7 @@ from . import research as R
 from . import scale
 from . import store
 from .buying import rank_targets
-from .development import TEAM_TRAINING, minutes_advice, plan, project_best, public, rank_training
+from .development import minutes_advice, plan, project_best, public, rank_training
 from .lineup import FORMATIONS, best_xi, rotation_report
 from .model import (POSITIONS, Player, explain, flags, foot_penalty, matchday_adjustment, meta, proficiency_penalty,
                     slot_position, slot_score)
@@ -40,7 +43,7 @@ from .season import next_fixture, training_check, week_summary
 
 WEB = Path(__file__).parent / "web"
 # keys the UI may change; anything else in POST /api/config is ignored
-CONFIG_KEYS = ("club", "formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "managed_selections", "position_training", "tactic_roles", "selection_layout",
+CONFIG_KEYS = ("club", "formation", "national_formation", "depth", "retrain_max_age", "own_names", "fm24ctl", "auto_dump", "ca_jump", "alerts", "unavailable", "currency", "managed_shortlists", "auto_focus", "auto_shortlists", "auto_schedules", "auto_selections", "auto_listing", "auto_offers", "managed_selections", "position_training", "tactic_roles", "selection_layout",
                "automation", "names", "team_labels", "thresholds", "snapshots", "meta_weights", "filter_presets", "rules")
 POLL_SECONDS = 60
 # The harness / experiments modules are not shipped in the public release (scripts/build_release.py).
@@ -483,7 +486,7 @@ def apply_automation(state: State) -> None:
     transfer/loan list), then the portable JSON copy of the snapshot."""
     try:
         for step in (auto_focus, auto_position_training, auto_shortlists, auto_schedules, auto_selections,
-                     auto_listing):
+                     auto_listing, auto_offers, auto_coaches):
             state.live["writing_step"] = step.__name__.replace("auto_", "")
             try:
                 step(state)
@@ -532,14 +535,45 @@ def schedule_plan(state: State, apply: bool = False) -> dict:
                                     competitive=None if kind == "first" else
                                     [f["date"] for f in c["fixtures"] if f.get("date") and minutes.is_competitive(
                                         f, kind, settings.get(state.cfg, f"rules.win_competitions.{kind}"))])
-        out[kind] = {"weeks": [{k: v for k, v in w.items() if k != "codes"} for w in plan],
-                     "changes": sum(len(w["changes"]) for w in plan),
+        mode = settings.get(state.cfg, f"rules.schedule_mode.{kind}", "rule")
+        try:
+            opt = training_optimizer(state, kind, plan, ws)
+        except Exception as e:                                    # noqa: BLE001 - the rule plan still stands
+            opt = {"error": f"{type(e).__name__}: {e}"}
+        if mode == "optimizer" and not training_model.may_drive_schedules():
+            mode = "rule (optimizer not validated: T22)"         # display-only until the model passes T22
+        used = opt["weeks"] if mode == "optimizer" and opt.get("weeks") else plan
+        out[kind] = {"weeks": [{k: v for k, v in w.items() if k != "codes"} for w in used],
+                     "changes": sum(len(w["changes"]) for w in used), "mode": mode,
+                     "optimizer": {k: v for k, v in opt.items() if k != "weeks"},
                      "friendlies": schedules.friendly_weeks(ws, today) if kind != "first" else []}
         if kind != "first":
             out[kind]["month"] = friendlies_needed(state, kind, ws, today, fx)
         if apply and out[kind]["changes"]:
-            out[kind]["result"] = writer.set_weeks(kind, [{"monday": w["monday"], "codes": w["codes"]} for w in plan])
+            out[kind]["result"] = writer.set_weeks(kind, [{"monday": w["monday"], "codes": w["codes"]} for w in used])
     return out
+
+
+def training_optimizer(state: State, kind: str, plan: list[dict], weeks: list[dict]) -> dict:
+    """The optimizer's sessions for the rule's development slots of this team (schedules.optimize_plan): the
+    team's depth-chart players at their slot, weighted by how much they still grow (training_model.py)."""
+    from . import gamefiles, schedules
+    from .depth import ROLES
+    tables = gamefiles.training_tables(gamefiles.find_install(state.cfg))
+    if not tables:
+        return {"error": "FM's training.fmf not found"}
+    team = next((t for t in state.depth()["teams"] if t["key"] == kind), None)
+    positions = {}
+    for sl in (team or {}).get("slots", []):
+        for r in ROLES:
+            c = sl.get(r)
+            if c and c.get("uid") not in positions:
+                positions[c["uid"]] = sl.get("position") or sl.get("slot")
+    players = [state.by_uid[u] for u in positions if u in state.by_uid]
+    members = schedules.squad_members(players, positions)
+    res = schedules.optimize_plan(plan, weeks, kind, members, tables)
+    res["growing"] = len(members)
+    return res
 
 
 def friendlies_needed(state: State, kind: str, weeks: list[dict], today: str, fixtures: list = ()) -> dict:
@@ -643,6 +677,43 @@ def auto_listing(state: State) -> None:
         state.live["auto_listing"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
 
 
+def auto_coaches(state: State) -> None:
+    """After a dump: give your coaches the best training assignment (coaches.py; config automation.coaches, default
+    off; approved 2026-12-03)."""
+    if not settings.automation(state.cfg, "coaches"):
+        return
+    try:
+        from . import coaches
+        from .memory import writer
+        with state.calc_lock:
+            ch = coaches.changes(state)
+        res = writer.set_coaches(ch) if ch else []
+        state.live["auto_coaches"] = {"at": time.time(), "changed": sum(r["ok"] for r in res),
+                                      "failed": [r for r in res if not r["ok"]]}
+    except Exception as e:
+        state.live["auto_coaches"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
+def auto_offer_candidates(state: State) -> dict:
+    """{uid: Player} of the loan candidates, listed or not."""
+    from . import squadplan
+    plan = squadplan.plan(state, talents_view(state))
+    return {r["uid"]: state.by_uid[r["uid"]] for r in plan["loan_out"] if r["uid"] in state.by_uid}
+
+
+def auto_offers(state: State) -> None:
+    """After a dump: answer the loan offers for the loan candidates inside FM (auto_offers.py; config auto_offers,
+    default off until a day tick after such a call is verified)."""
+    if not settings.get(state.cfg, "auto_offers", False) or _ilu.find_spec("fmcompanion.auto_offers") is None:
+        return                                    # not in the public release (it drives the harness offer build)
+    try:
+        from . import auto_offers as offers
+        res = offers.run(auto_offer_candidates(state), state.players)
+        state.live["auto_offers"] = {"at": time.time(), "results": res}
+    except Exception as e:
+        state.live["auto_offers"] = {"at": time.time(), "error": f"{type(e).__name__}: {e}"}
+
+
 def auto_position_training(state: State) -> None:
     """After a dump: switch off the position/role training of the players you let the app manage (Position training
     page, config position_training.managed). The user's rule 2026-11-16: no position training at all -- it pulls
@@ -735,6 +806,44 @@ def dump_from_memory(log=print) -> str:
     analysis.after_dump({"game_date": path.name.split(".")[0], "players": recs, "context": ctx, "clubs": clubs},
                         log=log)
     return str(path)
+
+
+_intake_job: dict = {"status": "idle"}
+
+
+def run_intake_job(draws: int, new_pool: bool) -> None:
+    """Youth intake forecast (intake.advise, FM's own code in an emulator; minutes) in a child interpreter, cached in
+    FMC_DATA/intake_forecast.json. Read-only towards FM."""
+    try:
+        args = ["advise", str(draws)] + (["new"] if new_pool else []) + ["--save"]
+        out = _run_module("fmcompanion.memory.intakeprobe", *args)
+        out = re.sub(r"\x1b\[[0-9;]*m", "", out)               # Python 3.13+ colours tracebacks
+        ok = (store.DATA / "intake_forecast.json").exists() and "Traceback" not in out
+        _intake_job.update(status="done" if ok else "error", output=out[-3000:])
+    except Exception as e:
+        _intake_job.update(status="error", output=str(e))
+    (store.DATA / "intake_progress.json").unlink(missing_ok=True)
+
+
+def intake_view() -> dict:
+    path = store.DATA / "intake_forecast.json"
+    progress = store.DATA / "intake_progress.json"
+    try:
+        forecast = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    except (OSError, ValueError):
+        forecast = None
+    job = dict(_intake_job)
+    if job.get("status") == "running" and progress.exists():
+        try:
+            job["progress"] = json.loads(progress.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    try:
+        import unicorn  # noqa: F401
+        emulator = True
+    except ImportError:
+        emulator = False
+    return {"forecast": forecast, "job": job, "emulator": emulator}
 
 
 def run_engine_job(state: State, kind: str, body: dict) -> None:
@@ -1177,26 +1286,43 @@ def points_targets(state: State, big: Optional[set] = None) -> dict:
 
 def win_chance(state: State, xi: list, fx_all: list, upcoming: Optional[dict]) -> Optional[dict]:
     """Win / draw / loss odds of the XI [(player, slot)] against the next opponent's best XI, calibrated on this
-    season's finished matches of the team (winchance.py)."""
+    season's finished matches of the team (winchance.py). The crowd (crowd.py, engine term W_C4) enters relative to
+    the team's past matches at home / away: HOME_GD and the calibrated edge already hold the usual crowd, so only a
+    bigger or smaller crowd than usual moves the odds."""
     from . import winchance
     if not upcoming or not xi:
         return None
     opp = winchance.opponent_pool(state.players, state.clubs, upcoming.get("opponent"))
     form = state.cfg["formation"]
     ours = sum(slot_score(pl, sl, matchday=True) for pl, sl in xi)
-    past = []
+    past, crowd_past = [], {True: [], False: []}
     season = schedules_season_start(state.game_date)
     for f in fx_all:
         if f.get("score") and (f.get("date") or "") >= season:
-            theirs = winchance.strength(winchance.opponent_pool(state.players, state.clubs, f.get("opponent")), form)
+            theirs, their_xi = winchance.lineup_of(winchance.opponent_pool(state.players, state.clubs, f.get("opponent")), form)
             g = f["score"][0] - f["score"][1] if f.get("home") else f["score"][1] - f["score"][0]
             past.append((theirs, f.get("home"), g))
+            cp = winchance.crowd_points(xi, their_xi, f.get("crowd"), f.get("home"), f.get("kind") == 4)
+            if cp is not None:
+                crowd_past[bool(f.get("home"))].append(cp)
     team_edge, n_cal = winchance.edge(ours, past)
-    chance = winchance.estimate(xi, opp, form, upcoming.get("home"), team_edge)
+    _, opp_xi = winchance.lineup_of(opp, form)
+    home = upcoming.get("home")
+    cp = winchance.crowd_points(xi, opp_xi, upcoming.get("crowd"), home, upcoming.get("kind") == 4)
+    usual = crowd_past.get(bool(home)) or []
+    rel = (cp - sum(usual) / len(usual)) if cp is not None and len(usual) >= 2 else 0.0
+    chance = winchance.estimate(xi, opp, form, home, team_edge, rel)
     if chance:
+        cr = upcoming.get("crowd") or {}
         chance["calibration_matches"] = n_cal
+        chance["crowd_detail"] = {"capacity": cr.get("capacity"), "home_fans": cr.get("home_fans"),
+                                  "away_fans": cr.get("away_fans"), "predicted": cr.get("predicted"),
+                                  "points": None if cp is None else round(cp, 2),
+                                  "usual": round(sum(usual) / len(usual), 2) if usual else None, "matches": len(usual),
+                                  "shift_ours": None if cp is None else round(crowd_mod.xi_gain(
+                                      xi, cr, bool(home), True, upcoming.get("kind") == 4)[1], 2)}
         chance.update(opponent=upcoming.get("opponent"), competition=upcoming.get("competition"),
-                      date=upcoming.get("date"), home=upcoming.get("home"))
+                      date=upcoming.get("date"), home=home)
     return chance
 
 
@@ -1209,17 +1335,71 @@ def xi_view(state: State, big: Optional[str]) -> dict:
             return state._xi[key]
         form = state.cfg.get("formation") or []
         nf = next_fixture(state.context, state.game_date)
-        rep = (nf.get("big_match_rep") if nf else None) if key == "auto" else (float(key) if key else None)
-        res = rated_xi(rotation_report(state.first_team, form, rep))
+        match = None if key == "none" else importance.match_context(nf, team_reputation(state, nf),
+                                                                    None if key == "auto" else key)
+        res = rated_xi(rotation_report(state.first_team, form, match))
         res["next_fixture"] = nf
-        res["big_match_rep"] = rep
+        res["match"] = match_summary(state, res, match)
         res["away_on_loan"] = [x.name for x in state.first_team if x.loan_club]
+        res["captain"] = captain_check(state, [e["uid"] for e in res["today"]["xi"]])
         try:
-            res.update(xi_extras(state, res, nf, rep))
+            res.update(xi_extras(state, res, nf, match))
         except Exception as e:          # the XI itself must still show
             res["extras_error"] = str(e)
         state._xi[key] = res
         return res
+
+
+def captain_check(state: State, xi_uids: list) -> Optional[dict]:
+    """Captain of the first team (dump `captains`, docs/re/captain.md) against today's XI. The engine gives every player
+    (captain morale - 10)/2 - 30 + influence stored points (about -0.5 attribute points) with a captain and -70
+    (-1.4 points) without one; FM takes the armband from the Tactics -> Captains list (captain, vice, stand-ins).
+    Whether a stand-in takes over when the captain does not play was not decompiled: warn when nobody listed plays."""
+    caps = state.context.get("captains") or {}
+    first = next(iter(caps.values()), None)          # managed_teams() lists the first team first
+    if first is None:
+        return None
+    order = [u for u in first.get("order") or [] if u]
+    name = lambda u: state.by_uid[u].name if u in state.by_uid else str(u)
+    playing = [u for u in order if u in xi_uids]
+    out = {"captain": name(first["captain"]) if first.get("captain") else None,
+           "vice": name(first["vice"]) if first.get("vice") else None,
+           "armband": name(playing[0]) if playing else None}
+    if not order:
+        out["warning"] = ("No captain set (Tactics -> Captains): in FM's match engine every player then loses about "
+                          "1.4 attribute points instead of 0.5.")
+    elif not playing:
+        out["warning"] = ("Nobody from your captain list (captain, vice, stand-ins) is in this XI: the match may run "
+                          "without a captain (about -0.9 attribute points for everyone). Add stand-ins in Tactics -> Captains.")
+    return out
+
+
+def team_reputation(state: State, nf: Optional[dict]) -> Optional[int]:
+    """Your first team's reputation (TEAM+0xA8): from the fixture, else from the teams list (the unnamed one)."""
+    if nf and nf.get("team_rep"):
+        return nf["team_rep"]
+    for t in state.context.get("teams") or []:
+        if not t.get("name") and not t.get("b_team") and t.get("reputation"):
+            return t["reputation"]
+    return None
+
+
+def match_summary(state: State, res: dict, match: Optional[dict]) -> Optional[dict]:
+    """The match context plus, per XI player, the engine's importance I, his stature T and the share Consistency has in
+    his nerves roll (docs/re/consistency-important-matches.md); written onto the XI entries too."""
+    if not match:
+        return None
+    shares = []
+    for e in res["today"]["xi"]:
+        p = state.by_uid.get(e["uid"])
+        got = importance.player_share(match, p.reputation if p else None)
+        if got:
+            e["importance"], e["stature"], e["cons_share"] = got[0], got[1], round(got[2], 2)
+            shares.append(got[2])
+    out = dict(match)
+    out["cons_share"] = round(sum(shares) / len(shares), 2) if shares else None
+    out["importance"] = importance.match_importance(match)
+    return out
 
 
 def bench_size(state: State, nf: Optional[dict]) -> int:
@@ -1233,7 +1413,7 @@ def bench_size(state: State, nf: Optional[dict]) -> int:
     return int(sizes.get("default", 9))
 
 
-def xi_extras(state: State, res: dict, nf: Optional[dict], rep: Optional[float] = None) -> dict:
+def xi_extras(state: State, res: dict, nf: Optional[dict], match: Optional[dict] = None) -> dict:
     """Best XI page: win chance of today's XI in the next first-team match and minutes for talents on the bench."""
     from . import matchpoints
     fx_all = state.context.get("fixtures") or []
@@ -1263,7 +1443,7 @@ def xi_extras(state: State, res: dict, nf: Optional[dict], rep: Optional[float] 
             need.setdefault(b["uid"], (1, f"{b['points']}/{b['target']} match pts · {mins}"))
         else:
             need.setdefault(b["uid"], (2, f"{b['points']}/{b['target']} match pts · {mins}"))
-    subs = bench(pool, res["today"]["xi"], state.cfg["formation"][:11], size, need, rep)
+    subs = bench(pool, res["today"]["xi"], state.cfg["formation"][:11], size, need, match)
     for b in subs:
         b["rating"] = scale.rating(b["score"], slot_position(b["for"]))
         b["call_up"] = not state.by_uid[b["uid"]].first_team
@@ -1468,13 +1648,63 @@ TALENT_MAX_AGE = 21
 ALLROUND_MARGIN = 5.0     # all-rounders: within this many rating points of the backup in a position
 
 
+def national_formation(state: State) -> list:
+    """Settings → National formation; your club's formation when unset."""
+    f = state.cfg.get("national_formation") or []
+    return list(f) if len(f) == 11 else list(state.cfg.get("formation") or [])
+
+
+def national_xi(state: State, q: dict) -> dict:
+    """Best XI for the nation's next senior match (fixtures of FM's NATIONAL_TEAM, docs/re/national-teams.md): today's
+    condition, sharpness and morale, and the match importance of that game. Pool: FM's current call-up when there is
+    one (q["pool"] = "fm"), else every eligible player (q["pool"] = "all"); club loans and the call-up itself don't
+    make a player unavailable here, injuries do."""
+    from .lineup import bench
+    form = national_formation(state)
+    nation = (q.get("nation") or analysis.national(analysis.alert_settings(state.cfg)) or "").strip()
+    if not nation or len(form) != 11:
+        return {"error": "set a nation (Settings → Alerts → Nation) and a formation first", "nation": nation}
+    nat = (state.context.get("national") or {}).get(nation)
+    if not nat:
+        return {"error": f"no national team data for {nation}: read FM24 again (Read now)", "nation": nation}
+    today = state.game_date or ""
+    upcoming = [f for f in nat.get("fixtures") or [] if f.get("score") is None and (f.get("date") or "") >= today]
+    recent = [f for f in nat.get("fixtures") or [] if f.get("score") is not None][-5:]
+    nf = upcoming[0] if upcoming else None
+    called = [state.by_uid[u] for u in nat.get("uids") or [] if u in state.by_uid]
+    src = q.get("pool") or ("fm" if called else "all")
+    if src == "fm" and called:
+        pool = called
+    else:
+        src = "all"
+        pool = sorted((p for p in state.players if analysis.eligible(p, nation)), key=lambda p: -state.meta_now(p))[:400]
+    pool = [p for p in pool if not p.injured]
+    key = q.get("big") or "auto"
+    match = None if key == "none" else importance.match_context(nf, nat.get("reputation"), None if key == "auto" else key)
+    try:
+        res = rated_xi(rotation_report(pool, form, match, check_available=False))
+    except ValueError as e:
+        return {"error": str(e), "nation": nation}
+    res["match"] = match_summary(state, res, match)
+    size = int(settings.get(state.cfg, "rules.national_bench_size", 12))
+    res["bench"] = bench(pool, res["today"]["xi"], form, size, None, match, check_available=False)
+    for b in res["bench"]:
+        b["rating"] = scale.rating(b["score"], slot_position(b["for"]))
+        b["club"] = state.by_uid[b["uid"]].club
+    for e in res["today"]["xi"] + res["fresh"]["xi"]:
+        e["club"] = state.by_uid[e["uid"]].club if e["uid"] in state.by_uid else None
+    res.update(nation=nation, formation=form, next_fixture=nf, upcoming=upcoming[:5], recent=recent,
+               pool=src, called=len(called), bench_size=size, reputation=nat.get("reputation"))
+    return res
+
+
 def national_squad(state: State, q: dict) -> dict:
     """National team squad in your club's formation: per slot a starter and a backup (best today, natural or
     accomplished there, familiarity >= 15), a third keeper, and for tournaments three all-rounders (good in the most
     positions of the formation). Nation: q["nation"], else Settings → Alerts → Nation."""
     from .lineup import hungarian_max
     from .depth import NO
-    form = state.cfg.get("formation") or []
+    form = national_formation(state)
     nation = (q.get("nation") or analysis.national(analysis.alert_settings(state.cfg)) or "").strip()
     if not nation or len(form) != 11:
         return {"error": "set a nation (Settings → Alerts → Nation) and your formation first", "nation": nation}
@@ -1691,7 +1921,7 @@ def make_handler(state: State):
                         "shortlists": list((state.context.get("shortlists") or {}).keys()),
                         "own": len(state.own), "first_team": len(state.first_team),
                         "config": state.cfg, "alerts": analysis.alert_settings(state.cfg),
-                        "formations": FORMATIONS, "training": TEAM_TRAINING,
+                        "formations": FORMATIONS,
                         "positions": POSITIONS,
                         "sources": R.CONFIDENCE_NOTE, "live": state.live, "unseen": unseen_counts(state),
                         "experiments": EXPERIMENTS,
@@ -1731,8 +1961,14 @@ def make_handler(state: State):
                     path = store.DATA / "write_log.jsonl"
                     lines = path.read_text(encoding="utf-8").splitlines()[-300:] if path.exists() else []
                     return self._json([json.loads(x) for x in reversed(lines) if x.strip()])
+                if p == "intake":
+                    return self._json(intake_view())
                 if p == "build":
                     return self._json(gamefiles.fm_build(gamefiles.find_install(state.cfg)) or {})
+                if p == "coaches":
+                    from . import coaches
+                    with state.calc_lock:
+                        return self._json(coaches.view(state))
                 if p == "positiontraining":
                     return self._json(position_training_view(state))
                 if p == "friendlies":
@@ -1741,6 +1977,8 @@ def make_handler(state: State):
                     return self._json(retraining_overview(state))
                 if p == "national":
                     return self._json(national_squad(state, q))
+                if p == "national/xi":
+                    return self._json(national_xi(state, q))
                 if p == "xi/any":
                     return self._json(any_xi(state, q, form))
                 if p == "season":
@@ -1750,7 +1988,7 @@ def make_handler(state: State):
                                        "fixtures": state.context.get("fixtures") or [],
                                        "week": week_summary(state.context),
                                        "training_check": training_check(state.players, state.context),
-                                       "training": TEAM_TRAINING, **season_files(state)})
+                                       **season_files(state)})
                 if p == "training/sessions":
                     g = game_files(state)
                     t = g.pop("training") or {}
@@ -1813,7 +2051,7 @@ def make_handler(state: State):
                                        "home_position": home, "per_point": round(scale.per_point(home), 3),
                                        "why": [(k, scale.delta(v, home)) for k, v in explain(x, 10)],
                                        "flags": flags(x) + [f for f in ceiling.flags(x, hist) if f not in flags(x)],
-                                       "ceiling": ceiling.summary(x, state.home_facilities, hist),
+                                       "ceiling": ceiling.summary(x, state.home_facilities, hist, ceiling.HOME_NATION_LEVEL),
                                        "history": hist, "minutes_advice": minutes_advice(x),
                                        "reachable_ca": round(POT.reachable_ca(x), 1),
                                        "peak_by_position": POT.by_position(x, peak_exact),
@@ -1872,10 +2110,21 @@ def make_handler(state: State):
                     state.engine = {"status": "running", "kind": kind}
                     threading.Thread(target=run_engine_job, args=(state, kind, body), daemon=True).start()
                     return self._json(state.engine)
+                if u.path == "/api/intake":
+                    if _intake_job.get("status") == "running":
+                        return self._json({"error": "the intake forecast is already running"}, 409)
+                    (store.DATA / "intake_progress.json").unlink(missing_ok=True)
+                    _intake_job.clear()
+                    _intake_job.update(status="running", started=time.time())
+                    draws = max(10, min(200, int(body.get("draws") or 60)))
+                    threading.Thread(target=run_intake_job, args=(draws, bool(body.get("new_pool"))), daemon=True).start()
+                    return self._json(intake_view())
                 if u.path == "/api/dump":
                     # fresh interpreter, so code updates apply without restarting the server
                     out = run_dump(state)
                     return self._json({"output": out, "players": len(state.players)})
+                if u.path == "/api/staffscan":                  # read-only: all staff for coach recruitment
+                    return self._json({"output": _run_module("fmcompanion.memory.staffprobe", "scan")})
                 if u.path == "/api/analyze":
                     out = _run_module("fmcompanion.cli", "analyze")
                     state.reload()

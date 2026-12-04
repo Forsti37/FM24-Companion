@@ -5,7 +5,11 @@ import { Depth } from "./pages/depth.js";
 import { Talents } from "./pages/talents.js";
 import { Sell, Renew, Moves } from "./pages/squadplan.js";
 import { National } from "./pages/national.js";
+import { NationalDepth } from "./pages/nationaldepth.js";
+import { NationalXI } from "./pages/nationalxi.js";
 import { PositionTraining } from "./pages/positiontraining.js";
+import { Coaches } from "./pages/coaches.js";
+import { Intake } from "./pages/intake.js";
 import { Friendlies } from "./pages/friendlies.js";
 import { BestXI } from "./pages/xi.js";
 import { Players } from "./pages/players.js";
@@ -48,12 +52,13 @@ function LazyLab() {
 
 const NAV = [
   ["home", "/", "Overview"], ["inbox", "/inbox", "Inbox"], null,
-  ["squad", "/squad", "Squad"], ["depth", "/depth", "Depth chart"], ["talents", "/talents", "Talents"], ["xi", "/xi", "Best XI"], ["dev", "/development", "Development"], ["postrain", "/positiontraining", "Position training"], ["friendly", "/friendlies", "Friendlies"], ["moves", "/moves", "Squad moves"], ["sell", "/sell", "Sell candidates"], ["renew", "/contracts", "Contracts"], ["national", "/national", "National team"], null,
+  ["squad", "/squad", "Squad"], ["depth", "/depth", "Depth chart"], ["talents", "/talents", "Talents"], ["xi", "/xi", "Best XI"], ["dev", "/development", "Development"], ["coaches", "/coaches", "Coaches", "squad"], ["intake", "/intake", "Youth intake", "talents"], ["postrain", "/positiontraining", "Position training"], ["friendly", "/friendlies", "Friendlies"], ["moves", "/moves", "Squad moves"], ["sell", "/sell", "Sell candidates"], ["renew", "/contracts", "Contracts"], null,
+  "National team", ["national", "/national", "Squad"], ["natdepth", "/national/depth", "Depth chart", "depth"], ["natxi", "/national/xi", "Best XI", "xi"], null,
   ["search", "/players", "Player search"], ["transfer", "/transfers", "Transfer upgrades"], ["clubs", "/clubs", "Clubs"], null,
   ["lab", "/lab", "Experiments"], ["settings", "/settings", "Settings"],
 ];
 
-const TITLES = { "": "Overview", inbox: "Inbox", squad: "Squad", depth: "Depth chart", talents: "Talents", xi: "Best XI", development: "Development", positiontraining: "Position training", friendlies: "Friendlies", moves: "Squad moves", sell: "Sell candidates", contracts: "Contracts", national: "National team",
+const TITLES = { "": "Overview", inbox: "Inbox", squad: "Squad", depth: "Depth chart", talents: "Talents", xi: "Best XI", development: "Development", positiontraining: "Position training", coaches: "Coaches", intake: "Youth intake", friendlies: "Friendlies", moves: "Squad moves", sell: "Sell candidates", contracts: "Contracts", national: "National team",
   players: "Player search", transfers: "Transfer upgrades", clubs: "Clubs", club: "Club", player: "Player", settings: "Settings",
   lab: "Experiments" };
 
@@ -86,6 +91,8 @@ function Shell() {
   useEffect(() => { scrollTo(0, 0); }, [r.path]);
   if (!s) return html`<div class="empty"><span class="spinner"></span></div>`;
   const first = r.parts[0] || "";
+  // the nav entry this route belongs to: "/national/xi" for the national sub-pages, else the first part
+  const here = first === "national" && (r.parts[1] === "depth" || r.parts[1] === "xi") ? "/national/" + r.parts[1] : "/" + first;
   const unseen = s.unseen || {};
   const page = (() => {
     switch (first) {
@@ -97,11 +104,13 @@ function Shell() {
       case "xi": return html`<${BestXI}/>`;
       case "development": return html`<${Development}/>`;
       case "positiontraining": return html`<${PositionTraining}/>`;
+      case "coaches": return html`<${Coaches}/>`;
+      case "intake": return html`<${Intake}/>`;
       case "friendlies": return html`<${Friendlies}/>`;
       case "moves": return html`<${Moves}/>`;
       case "sell": return html`<${Sell}/>`;
       case "contracts": return html`<${Renew}/>`;
-      case "national": return html`<${National}/>`;
+      case "national": return r.parts[1] === "depth" ? html`<${NationalDepth}/>` : r.parts[1] === "xi" ? html`<${NationalXI}/>` : html`<${National}/>`;
       case "players": return html`<${Players} query=${r.query}/>`;
       case "transfers": return html`<${Transfers}/>`;
       case "clubs": return html`<${Clubs}/>`;
@@ -117,8 +126,8 @@ function Shell() {
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><div class="logo">FM</div><div>Companion<div class="tiny mute" style="font-weight:400">${s.club || "no save read yet"}</div></div></div>
-      <nav class="nav">${NAV.filter((n) => n === null || n[0] !== "lab" || s.experiments).map((n) => n === null ? html`<div class="sep"></div>` : html`
-        <a href="#${n[1]}" class=${("/" + first) === n[1] || (n[1] === "/" && !first) ? "on" : ""}>${ICONS[n[0]]}${n[2]}
+      <nav class="nav">${NAV.filter((n) => n === null || typeof n === "string" || n[0] !== "lab" || s.experiments).map((n) => n === null ? html`<div class="sep"></div>` : typeof n === "string" ? html`<div class="navh">${n}</div>` : html`
+        <a href="#${n[1]}" class=${here === n[1] || (n[1] === "/" && !first) ? "on" : ""}>${ICONS[n[3] || n[0]]}${n[2]}
           ${n[0] === "inbox" && unseen.todos ? html`<span class="badge" title="to-dos in FM">${unseen.todos}</span>` : null}
           ${n[0] === "inbox" && unseen.alerts ? html`<span class="badge" title="new alerts">${unseen.alerts}</span>` : null}
           ${n[0] === "inbox" && unseen.changes ? html`<span class="badge soft" title="unseen changes">${unseen.changes > 999 ? "999+" : unseen.changes}</span>` : null}
@@ -127,7 +136,7 @@ function Shell() {
       <div class="tiny mute" style="padding:8px">${(s.players || 0).toLocaleString()} players · ${s.first_team} first team</div>
     </aside>
     <div class="main">
-      <div class="top"><h1>${TITLES[first] || ""}</h1><div class="grow"></div><${Live} s=${s}/></div>
+      <div class="top"><h1>${first === "national" ? "National team" + ({ depth: " · Depth chart", xi: " · Best XI" }[r.parts[1]] || " · Squad") : TITLES[first] || ""}</h1><div class="grow"></div><${Live} s=${s}/></div>
       <div class="content" key=${pageKey}>${page}</div>
     </div>
     <${Toaster}/>

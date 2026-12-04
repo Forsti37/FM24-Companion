@@ -30,10 +30,9 @@ READ_SPAN = 0x360                 # one read covers Player + Person header
 # +0x28 u16 days (bit 15 another form). UI-matched 2037-09-01: Vera, Widdrington, Ferreira = Medical Centre.
 P_INJURIES = 0xF8
 INJ_START, INJ_DAYS = 0x20, 0x28
-P_GUIDE_VALUE = 0x1D0             # unverified, u32
-# Transfer value, native GBP. FM fills it lazily (988 of 335k on 2037-09-01: your club, your league,
-# players you looked at); 0xFFFFFFFF where the UI shows a range. UI-matched x1.195 for 17 Salzburg players.
-P_TRANSFER_VALUE = 0x1D4          # u32
+# FM's stored market value, u32 native GBP, 0xFFFFFFFF = none; filled for 99.9 % of players (docs/re/asking-price.md
+# "The stored value"). Not +0x1D4: that holds the asking price you set for your own players, bid amounts for others.
+P_MARKET_VALUE = 0x1D0
 P_INTEREST = 0x350                # {begin, end} of u32 club row ids: clubs interested in him (docs/re/club-targets.md)
 P_SHARPNESS = 0x1F4               # i16 0..10000 (fm24bot validated)
 P_FATIGUE = 0x1F6                 # i16, research only
@@ -376,6 +375,17 @@ class FM24Reader:
                 out[k] = struct.unpack("<i", raw)[0]
         return out
 
+    def dev_nation_level(self, club: int) -> Optional[int]:
+        """Byte +0x79D of the club's nation profile ([NATION+0x110] when club+0xB9 is set, else [NATION+0x108]);
+        >= 3 switches on FM's facilities growth cap (fm.exe 0x4F70400, docs/re/development-ceiling.md). Austria 2."""
+        nat = self.src.u64(club + CLUB_NATION)
+        if not nat:
+            return None
+        flag = self.src.read(club + 0xB9, 1)
+        prof = (self.src.u64(nat + 0x110) if flag not in (None, b"\x00") else 0) or self.src.u64(nat + 0x108)
+        raw = self.src.read(prof + 0x79D, 1) if prof else None
+        return raw[0] if raw else None
+
     def club_info(self, club: int) -> dict:
         """Name, nation, founded, facilities and finances of one club (cached per pointer)."""
         cache = self.__dict__.setdefault("_clubs", {})
@@ -394,6 +404,7 @@ class FM24Reader:
             info["facilities"] = fac if all(1 <= v <= 20 for v in fac.values()) else None
             # +0x121: a 1..20 club value in FM's ceiling re-roll score, (v - 10)/3 (docs/re/development-ceiling.md)
             info["reroll_club_value"] = raw[0x121] if 1 <= raw[0x121] <= 20 else None
+        info["dev_nation_level"] = self.dev_nation_level(club)
         info["finances"] = self.club_finances(club)
         cache[club] = info
         return info
@@ -557,7 +568,7 @@ class FM24Reader:
         ca, pa = i16(P_CA), i16(P_PA)
         row_id = struct.unpack_from("<I", blob, h + H_ROW_ID)[0]
         nat_ptr = struct.unpack_from("<Q", blob, h + H_NATION)[0]
-        value = u32(P_TRANSFER_VALUE)
+        value = u32(P_MARKET_VALUE)
         injury_until = self.injury_until(base, struct.unpack_from("<Q", blob, P_INJURIES)[0], today)
         cits = self.citizenships(person, nat_ptr)
         caps_goals = self.caps(person)
@@ -580,7 +591,7 @@ class FM24Reader:
             "ca": ca if 0 < ca <= 200 else None,
             "pa": pa if 0 < pa <= 200 else None,
             "pa_range_code": pa if pa < 0 else None,
-            "value": value if 0 < value < 0xFFFFFFFF else None,     # 0xFFFFFFFF: the UI shows a range
+            "value": value if 0 < value < 0xFFFFFFFF else None,     # 0xFFFFFFFF: none stored
             "wage": wage, "contract_expires": expires, "contract_type": ctype, "pending_contract": pending,
             "release_clause": release.get(CLAUSE_RELEASE), "release_clause_foreign": release.get(CLAUSE_RELEASE_FOREIGN),
             "transfer_listed": bool(status & 1), "loan_listed": bool(status & 2), "status_flags": status,

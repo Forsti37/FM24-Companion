@@ -101,6 +101,20 @@ function ApplyFocus() {
 
 const post = (path, body) => fetch(path, { method: "POST", body: JSON.stringify(body) }).then((x) => x.json());
 
+// Training optimizer (training_model.py, schedules.optimize_plan): which sessions it would put into the development
+// slots and what that is worth for the team's growing players, next to the fixed rule's Attacking.
+function OptPlan({ o, mode }) {
+  if (!o) return null;
+  if (o.error) return html`<div class="mute" style="margin-top:4px">Training optimizer: ${o.error}</div>`;
+  if (!o.slots) return null;
+  const f = (x, d = 1) => (x >= 0 ? "+" : "") + x.toFixed(d);
+  return html`<div style="margin-top:6px" title="Per season over an all-Rest week, summed over ${o.growing} growing players of the depth chart: rating points (0-100 at their slot) and CA the week makes them spend. Model fitted on harness T17; verification T22.">
+    <b>Training optimizer</b> <span class=${"tag " + (mode === "optimizer" ? "green" : "")}>${mode === "optimizer" ? "in use" : "preview"}</span>
+    <div>${o.slots} slot${o.slots === 1 ? "" : "s"}: ${o.sessions.join(", ") || "–"}</div>
+    <div class="mute">Rule (Attacking): rating ${f(o.rule.rating)}, CA ${f(o.rule.ca)} · optimizer: rating ${f(o.optimizer.rating)}, CA ${f(o.optimizer.ca)}
+      — <b class=${o.gain > 0 ? "pos" : ""}>${f(o.gain, 2)}</b> rating points a season for the squad</div></div>`;
+}
+
 // Weekly schedules (schedules.py): preview and write; after every read of the game the app applies them itself.
 function Schedules() {
   const S = useStatus();
@@ -114,11 +128,14 @@ function Schedules() {
           ${v.weeks.filter((w) => w.changes.length).map((w) => html`<div class="mute">${w.monday}: ${w.changes.map((c) => c[2] + " → " + c[3]).join(", ")}</div>`)}
           ${v.month ? html`<div style="margin-top:4px"><b>This month: ${v.month.friendlies} friendl${v.month.friendlies === 1 ? "y" : "ies"} to add</b>
             <span class="mute">— ${v.month.players} players with growth to come need ${v.month.starts_needed} starts (125 points; each player's measured points per full game, ~${v.month.per_game} until he has 3 games), ${v.month.matches_left} matches left</span></div>` : null}
-          ${v.friendlies.length ? html`<div style="margin-top:4px"><b>Free weeks</b> (no match): ${v.friendlies.map((f) => f.monday).join(", ")}</div>` : null}</div>`)}</div>
+          ${v.friendlies.length ? html`<div style="margin-top:4px"><b>Free weeks</b> (no match): ${v.friendlies.map((f) => f.monday).join(", ")}</div>` : null}
+          <${OptPlan} o=${v.optimizer} mode=${v.mode}/></div>`)}</div>
         ${!st.applied ? html`<button class="btn primary" style="margin-top:8px" onClick=${() => run(true)}>Write all three into FM</button>` : null}`}
     <p class="note">Attacking sessions a week (Settings): first team 1 for match readiness, B team 2, U18 3
       (FM's training categories cap after ~3, harness T17). Match days, the days around them, Rest, Recovery, Travel and match preparation
-      are never touched; set-piece Routines become Recovery (no measurable match effect, harness T20). Friendlies: arrange them yourself in FM — match points are what makes players grow.</p></div>`;
+      are never touched; set-piece Routines become Recovery (no measurable match effect, harness T20). Friendlies: arrange them yourself in FM — match points are what makes players grow.
+      The training optimizer fills the same slots with the sessions FM's training categories turn into the most Meta for the team's growing players
+      (and the least CA spent on attributes without Meta where a player's CA room is the limit); Settings <code>rules.schedule_mode</code> = "optimizer" writes its weeks instead of Attacking, but only while the model passes the harness check T22 (training_model.ranking_passes).</p></div>`;
 }
 
 // Saved FM team selections for the three teams (minutes.py).
@@ -178,7 +195,7 @@ export function Development() {
           <tbody><tr>${s.week.days.map((d) => html`<td class="small" style="white-space:normal;vertical-align:top">${d.map((x) => html`<div>${x}</div>`)}</td>`)}</tr></tbody></table>`
           : html`<div class="mute">Schedule not read.</div>`}
         ${s ? html`<${Emphasis} e=${s.week_emphasis}/>` : null}
-        ${s ? html`<p class="note">Recommended team schedule: ${s.training}</p>` : null}</div>
+        <p class="note">Team schedules: see <b>Team schedules and friendlies</b> below; the app adjusts all three teams after every read (Settings → Weekly schedules).</p></div>
       <div class="card"><h3>Individual training check <span class="right">${issues.length} to fix</span></h3>
         ${season.loading ? html`<${Loading}/>` : issues.length ? html`<table><tbody>${issues.map((r) => html`<tr class="click" onClick=${() => go("/player/" + r.uid)}>
           <td class="name">${r.name}</td><td class="small">${r.focus || "no focus"}</td><td class="small warn" style="white-space:normal">${r.issues.join(" ")}</td></tr>`)}</tbody></table>`

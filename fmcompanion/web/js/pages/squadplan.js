@@ -28,10 +28,14 @@ export function Sell() {
   if (error) return html`<${Err} e=${error}/>`;
   const cols = [...base,
     { k: "team", t: "Where", f: (r) => html`<span class="small">${r.loan_club ? "on loan: " + r.loan_club : r.team || "–"}</span>` },
-    { k: "value", t: "Value", num: true, f: (r) => money(r.value) },
+    { k: "value", t: "Value", num: true, f: (r) => (r.value_est ? html`<span title="FM's market value of the player (not your asking price)">${money(r.value_est)}</span>` : "–") },
     { k: "wage", t: "Wage", num: true, f: (r) => money(r.wage, true) },
-    { k: "contract_expires", t: "Contract", f: (r) => date(r.contract_expires) }];
+    { k: "contract_expires", t: "Contract", f: (r) => html`${date(r.contract_expires)}${r.free_in != null ? html` <span class="tag amber" title="His contract ends within your renewal window: sell (or extend) him before he can leave on a free.">free in ${r.free_in} mo</span>` : null}` }];
+  const soon = data.sell.filter((r) => r.free_in != null).length;
   return html`
+    ${soon ? html`<div class="callout" style="margin-bottom:14px"><b>${soon} sell candidate${soon === 1 ? "" : "s"} can leave on a free</b> within your renewal
+      window (tag "free in … mo"), ${data.sell.filter((r) => r.free_in != null && r.loan_club).length} of them out on loan:
+      sell them this window or extend to keep their value.</div>` : null}
     <div class="card" style="margin-bottom:14px"><h3>Sell candidates <span class="right">${data.sell.length} · <${ListInFM}/></span></h3>
       <${Table} cols=${cols} rows=${data.sell} sort=${{ k: "value", dir: "desc" }} onRow=${(r) => go("/player/" + r.uid)}/>
       <p class="note">Not in the depth chart of any team, and neither today nor at his peak (including a slot he could still learn)
@@ -44,7 +48,7 @@ export function Sell() {
         news item and agent reaction are skipped).</p></div>
     <div class="card"><h3>Fading <span class="right">${data.fading.length}</span></h3>
       <${Table} cols=${[...base, { k: "depth", t: "Depth chart", nosort: true, f: (r) => html`<span class="small">${r.depth.join(" · ")}</span>` },
-        { k: "value", t: "Value", num: true, f: (r) => money(r.value) }, { k: "contract_expires", t: "Contract", f: (r) => date(r.contract_expires) }]}
+        { k: "value", t: "Value", num: true, f: (r) => (r.value_est ? html`<span title="FM's market value of the player (not your asking price)">${money(r.value_est)}</span>` : "–") }, { k: "contract_expires", t: "Contract", f: (r) => date(r.contract_expires) }]}
         rows=${data.fading} onRow=${(r) => go("/player/" + r.uid)}/>
       <p class="note">31 or older and only a backup: still useful today, but FM's decline starts at 31 — sell while he has value.</p></div>`;
 }
@@ -68,8 +72,9 @@ export function Renew() {
     { k: "advice", t: "Advice", nosort: true, f: (r) => html`<span class="small">${r.advice || "–"}</span>` }];
   return html`<div class="card" style="margin-bottom:14px"><h3>Contracts to renew <span class="right">${data.renew.length}</span></h3>
     <${Table} cols=${cols} rows=${data.renew} sort=${{ k: "contract_expires", dir: "asc" }} onRow=${(r) => go("/player/" + r.uid)}/>
-    <p class="note">Players in the depth chart, or good enough to earn a place there at their peak, whose contract ends within ${data.renew_months} months
-      of ${date(data.game_date)}. "youth" = still on a youth contract: his first professional contract re-rolls FM's hidden growth ceiling.</p></div>
+    <p class="note">Contract ends within ${data.renew_months} months of ${date(data.game_date)} and he is a starter or first backup of the
+      first team, or his peak would take such a place, or his market value is at least ${money(data.renew_value)}. Everyone else (B team, U18,
+      second backups, loanees without that) is let go: sell him before his contract ends. "youth" = still on a youth contract: his first professional contract re-rolls FM's hidden growth ceiling.</p></div>
     <div class="card" style="margin-bottom:14px"><h3>Youth contracts: when to offer the first pro deal <span class="right">${data.youth.length}</span></h3>
       <${Table} cols=${youthCols} rows=${data.youth} onRow=${(r) => go("/player/" + r.uid)}/>
       <p class="note">FM re-rolls the hidden growth ceiling (1–5) when a player signs his first professional contract (ceiling.py, measured
